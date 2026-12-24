@@ -1,0 +1,212 @@
+from __future__ import annotations
+
+import secrets
+from collections import Counter
+from collections.abc import Sequence
+from datetime import timedelta
+from statistics import median
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from backend.app.config import Settings
+from backend.app.errors import Invalid, NotFound
+from backend.app.models import Campaign, Run, VerdictRow, now
+from backend.app.services import audit
+from backend.app.services.audit import Actor
+from backend.app.services.runs import SyntheticOptions, run_synthetic
+from engine.verdicts import FOUND, GAP, MISSED, Verdict
+
+SPACING = timedelta(minutes=10)
+
+
+class CampaignItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    simulation_id: str = Field(min_length=3, max_length=80)
+    host: str = Field(default="", max_length=253, pattern=r"^[A-Za-z0-9.\-]*$")
+    options: SyntheticOptions = Field(default_factory=SyntheticOptions)
+
+
+def get(db: Session, campaign_id: str) -> Campaign:
+    row = db.get(Campaign, campaign_id)
+    if row is None:
+        raise NotFound("No such campaign")
+    return row
+
+
+def create(
+    db: Session,
+    settings: Settings,
+    actor: Actor,
+    name: str,
+    items: Sequence[CampaignItem],
+    *,
+    description: str = "",
+    seed: int | None = None,
+    parent_id: str | None = None,
+) -> Campaign:
+    """Run several simulations one after another in synthetic time. The seed makes it repeatable."""
+    if not items:
+        raise Invalid("Choose at least one simulation")
+    campaign = Campaign(
+        name=name,
+        description=description,
+        seed=secrets.randbelow(2**31) if seed is None else seed,
+        data_origin="synthetic",
+        items=[i.model_dump() for i in items],
+        parent_id=parent_id,
+        created_by=actor.name,
+    )
+    db.add(campaign)
+    db.flush()
+    start = now() - SPACING * len(items)
+    for index, item in enumerate(items):
+        run_synthetic(
+            db,
+            settings,
+            actor,
+            item.simulation_id,
+            item.options,
+            campaign.seed + index,
+            host=item.host,
+            started_at=start + SPACING * index,
+            campaign_id=campaign.id,
+        )
+    audit.record(db, actor, "campaign.run", "campaign", campaign.id, runs=len(items), parent=parent_id)
+    return campaign
+
+
+def rerun(db: Session, settings: Settings, actor: Actor, campaign_id: str, name: str = "") -> Campaign:
+    """The same simulations, faults and seed, but with the rules that are enabled now."""
+    old = get(db, campaign_id)
+    items = [CampaignItem.model_validate(i) for i in old.items]
+    return create(
+        db,
+        settings,
+        actor,
+        name or f"{old.name} (re-run)"[:300],
+        items,
+        description=f"Re-run of '{old.name}' with the rules enabled at that time.",
+        seed=old.seed,
+        parent_id=old.id,
+    )
+
+
+# --- figures ------------------------------------------------------------------------------------
+
+
+def metrics(rows: Sequence[VerdictRow]) -> dict[str, Any]:
+    """Every rate comes with its numerator and denominator. Unjudged expectations are never counted as misses."""
+    counts = Counter(r.verdict for r in rows)
+    detected = sum(counts[v] for v in FOUND)
+    judged = detected + sum(counts[v] for v in MISSED)
+    executed = judged + sum(counts[v] for v in GAP)
+    latencies = [r.latency_seconds for r in rows if r.latency_seconds is not None and r.latency_seconds >= 0]
+    qualities = [r.quality_score for r in rows if r.quality_score is not None]
+    return {
+        "expectations": len(rows),
+        "executed": executed,
+        "judged": judged,
+        "detected": detected,
+        "detection_rate": round(detected / judged, 4) if judged else None,
+        "telemetry_rate": round(judged / executed, 4) if executed else None,
+        "median_latency_seconds": round(median(latencies), 3) if latencies else None,
+        "mean_quality": round(sum(qualities) / len(qualities), 1) if qualities else None,
+        "verdicts": {v.value: counts.get(v.value, 0) for v in Verdict},
+    }
+
+
+def verdict_rows(db: Session, campaign_id: str) -> list[tuple[Run, VerdictRow]]:
+    query = (
+        select(Run, VerdictRow)
+        .join(VerdictRow, VerdictRow.run_id == Run.id)
+        .where(Run.campaign_id == campaign_id)
+        .order_by(Run.started_at, VerdictRow.expectation_id)
+    )
+    return [(run, row) for run, row in db.execute(query)]
+
+
+def run_counts(db: Session, ids: Sequence[str]) -> dict[str, int]:
+    query = select(Run.campaign_id, func.count()).where(Run.campaign_id.in_(ids)).group_by(Run.campaign_id)
+    return {str(i): n for i, n in db.execute(query)}
+
+
+_LEVEL = {
+    **{v.value: 0 for v in (*GAP, Verdict.NOT_EXECUTED)},
+    **{v.value: 1 for v in MISSED},
+    Verdict.DETECTED_LATE.value: 2,
+    Verdict.DETECTED.value: 3,
+}
+
+
+def compare(db: Session, before_id: str, after_id: str) -> dict[str, Any]:
+    """Pair the expectations of two campaigns. Order of quality: not judged < missed < late < detected."""
+    before, after = get(db, before_id), get(db, after_id)
+    if before.id == after.id:
+        raise Invalid("Choose two different campaigns")
+    left, right = _keyed(verdict_rows(db, before.id)), _keyed(verdict_rows(db, after.id))
+    items = []
+    for key in sorted(left.keys() | right.keys()):
+        a, b = left.get(key), right.get(key)
+        row = (b or a)[1]  # type: ignore[index]
+        items.append(
+            {
+                "simulation_id": row.simulation_id,
+                "technique": row.technique,
+                "expectation_id": row.expectation_id,
+                "description": row.description,
+                "change": _change(a[1] if a else None, b[1] if b else None),
+                "before": _side(a),
+                "after": _side(b),
+            }
+        )
+    order = ("regressed", "improved", "changed", "removed", "added", "unchanged")
+    items.sort(key=lambda i: (order.index(str(i["change"])), str(i["technique"]), str(i["simulation_id"])))
+    changes = Counter(str(i["change"]) for i in items)
+    return {
+        "before": {"id": before.id, "name": before.name, "created_at": before.created_at}
+        | metrics([v for _, v in left.values()]),
+        "after": {"id": after.id, "name": after.name, "created_at": after.created_at}
+        | metrics([v for _, v in right.values()]),
+        "same_setup": before.items == after.items and before.seed == after.seed,
+        "changes": {name: changes.get(name, 0) for name in order},
+        "items": items,
+    }
+
+
+def _keyed(rows: Sequence[tuple[Run, VerdictRow]]) -> dict[tuple[str, int, str], tuple[Run, VerdictRow]]:
+    """A campaign may contain a simulation several times, so the occurrence is part of the key."""
+    seen: dict[str, list[str]] = {}
+    out = {}
+    for run, row in rows:
+        order = seen.setdefault(run.simulation_id, [])
+        if run.id not in order:
+            order.append(run.id)
+        out[(run.simulation_id, order.index(run.id), row.expectation_id)] = (run, row)
+    return out
+
+
+def _change(before: VerdictRow | None, after: VerdictRow | None) -> str:
+    if before is None:
+        return "added"
+    if after is None:
+        return "removed"
+    a, b = _LEVEL[before.verdict], _LEVEL[after.verdict]
+    if a != b:
+        return "improved" if b > a else "regressed"
+    return "unchanged" if before.verdict == after.verdict else "changed"
+
+
+def _side(pair: tuple[Run, VerdictRow] | None) -> dict[str, Any] | None:
+    if pair is None:
+        return None
+    run, row = pair
+    return {
+        "run_id": run.id,
+        "verdict": row.verdict,
+        "summary": row.summary,
+        "latency_seconds": row.latency_seconds,
+        "quality_score": row.quality_score,
+    }

@@ -1,0 +1,25 @@
+id: linux-system-discovery
+name: System information discovery on Linux
+description: Prints the kernel version with uname. Harmless; also available as a lab agent test.
+technique: T1082
+platform: linux
+references: ["https://attack.mitre.org/techniques/T1082/"]
+expected_telemetry:
+  - id: uname-start
+    description: Process creation of uname
+    category: process_creation
+    match:
+      program:
+        Image|endswith: /uname
+expected_detections:
+  - id: system-discovery
+    description: An alert for the discovery command
+    techniques: [T1082]
+    severity: informational
+    max_latency_seconds: 600
+synthetic:
+  steps:
+    - event: process
+      image: /usr/bin/uname
+      command_line: uname -a
+lab_agent: {test_id: linux-uname, sha256: bdde086c2d47680bff664143668cbf089e070eb552859e134bf778c9a7f667be}

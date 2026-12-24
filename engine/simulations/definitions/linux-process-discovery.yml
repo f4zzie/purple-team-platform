@@ -1,0 +1,25 @@
+id: linux-process-discovery
+name: Process discovery on Linux
+description: Lists the running processes with ps. Harmless; also available as a lab agent test.
+technique: T1057
+platform: linux
+references: ["https://attack.mitre.org/techniques/T1057/"]
+expected_telemetry:
+  - id: ps-start
+    description: Process creation of ps
+    category: process_creation
+    match:
+      program:
+        Image|endswith: /ps
+expected_detections:
+  - id: process-discovery
+    description: An alert for the discovery command
+    techniques: [T1057]
+    severity: informational
+    max_latency_seconds: 600
+synthetic:
+  steps:
+    - event: process
+      image: /usr/bin/ps
+      command_line: ps aux
+lab_agent: {test_id: linux-ps, sha256: 63c64343307b0ca098152bb58bf059e28008b8995546b805d63063bcb6a1baec}

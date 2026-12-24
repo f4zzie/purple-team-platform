@@ -1,0 +1,13 @@
+{
+  "id": "windows-ipconfig",
+  "name": "Print the address configuration",
+  "technique": "T1016",
+  "platform": "windows",
+  "kind": "discovery",
+  "command": [
+    "C:\\Windows\\System32\\ipconfig.exe",
+    "/all"
+  ],
+  "cleanup": [],
+  "timeout_seconds": 30
+}

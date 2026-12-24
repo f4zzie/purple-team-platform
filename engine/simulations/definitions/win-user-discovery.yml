@@ -1,0 +1,30 @@
+id: win-user-discovery
+name: Current user and privileges
+description: Asks for the current user, groups and privileges with whoami.
+technique: T1033
+related_techniques: [T1087.001]
+platform: windows
+references: ["https://attack.mitre.org/techniques/T1033/"]
+expected_telemetry:
+  - id: whoami-start
+    description: Process creation of whoami.exe
+    category: process_creation
+    match:
+      program:
+        OriginalFileName: whoami.exe
+      arguments:
+        CommandLine|contains|windash: ' /all'
+expected_detections:
+  - id: user-discovery
+    description: An alert for whoami with full output
+    techniques: [T1033]
+    severity: medium
+    max_latency_seconds: 600
+synthetic:
+  steps:
+    - event: process
+      image: C:\Windows\System32\whoami.exe
+      original_file_name: whoami.exe
+      command_line: whoami /all
+      renamable: true
+lab_agent: {test_id: windows-whoami, sha256: c3f08d3645ce4a757496d1965b29d62d4607534bee993ce9a6835c761c7c2be1}

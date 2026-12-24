@@ -1,0 +1,14 @@
+{
+  "id": "linux-echo-marker",
+  "name": "Print the run marker",
+  "technique": "T1059.004",
+  "platform": "linux",
+  "kind": "discovery",
+  "command": [
+    "/usr/bin/echo",
+    "purple-team",
+    "{marker}"
+  ],
+  "cleanup": [],
+  "timeout_seconds": 30
+}

@@ -1,0 +1,43 @@
+id: win-wmi-process-create
+name: Process creation through WMI
+description: Uses wmic to ask the WMI service to start a command. The new process is a child of WmiPrvSE.exe, not of the caller, which breaks simple parent-child tracking.
+technique: T1047
+related_techniques: [T1059.003, T1033]
+platform: windows
+references: ["https://attack.mitre.org/techniques/T1047/"]
+expected_telemetry:
+  - id: wmic-start
+    description: wmic.exe called with 'process call create'
+    category: process_creation
+    match:
+      program:
+        OriginalFileName: wmic.exe
+      arguments:
+        CommandLine|contains|all: [process, call, create]
+  - id: wmi-child
+    description: The command started by the WMI provider host
+    category: process_creation
+    process_bound: false
+    match:
+      child:
+        ParentImage|endswith: \WmiPrvSE.exe
+        CommandLine|contains: whoami
+expected_detections:
+  - id: wmi-execution
+    description: An alert for remote-style execution through WMI
+    techniques: [T1047]
+    severity: medium
+    telemetry: [wmic-start]
+synthetic:
+  steps:
+    - event: process
+      image: C:\Windows\System32\wbem\WMIC.exe
+      original_file_name: wmic.exe
+      command_line: wmic process call create "cmd.exe /c whoami > C:\Users\Public\{marker}.txt"
+      renamable: true
+    - event: process
+      image: C:\Windows\System32\cmd.exe
+      original_file_name: Cmd.Exe
+      command_line: cmd.exe /c whoami > C:\Users\Public\{marker}.txt
+      offset: 0.8
+      data: {ParentImage: 'C:\Windows\System32\wbem\WmiPrvSE.exe', ParentCommandLine: 'C:\Windows\system32\wbem\wmiprvse.exe -secured -Embedding', ParentProcessGuid: '{00000000-0000-0000-0000-00000000beef}', ParentProcessId: 3340, ParentUser: 'NT AUTHORITY\NETWORK SERVICE'}

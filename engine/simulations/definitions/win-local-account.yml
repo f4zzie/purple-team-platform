@@ -1,0 +1,41 @@
+id: win-local-account
+name: New local account
+description: Creates a local user account with net.exe.
+technique: T1136.001
+platform: windows
+references: ["https://attack.mitre.org/techniques/T1136/001/"]
+expected_telemetry:
+  - id: net-user-add
+    description: net.exe called with 'user ... /add'
+    category: process_creation
+    match:
+      program:
+        OriginalFileName: [net.exe, net1.exe]
+      arguments:
+        CommandLine|contains|all: [user, /add]
+  - id: account-created
+    description: Security event 4720, a user account was created
+    service: security
+    process_bound: false
+    match:
+      account:
+        EventID: 4720
+        TargetUserName: ptp-test
+expected_detections:
+  - id: account-creation
+    description: An alert for the new local account
+    techniques: [T1136.001]
+    severity: medium
+synthetic:
+  integrity: High
+  steps:
+    - event: process
+      image: C:\Windows\System32\net.exe
+      original_file_name: net.exe
+      command_line: net user ptp-test Example-Pass-1 /add
+      renamable: true
+    - event: windows_event
+      channel: Security
+      event_id: 4720
+      offset: 0.4
+      data: {TargetUserName: ptp-test, TargetDomainName: WIN-LAB-01, SubjectUserName: jdoe, SubjectDomainName: LAB, SamAccountName: ptp-test}

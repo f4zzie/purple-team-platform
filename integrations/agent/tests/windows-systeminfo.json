@@ -1,0 +1,12 @@
+{
+  "id": "windows-systeminfo",
+  "name": "Print operating system details",
+  "technique": "T1082",
+  "platform": "windows",
+  "kind": "discovery",
+  "command": [
+    "C:\\Windows\\System32\\systeminfo.exe"
+  ],
+  "cleanup": [],
+  "timeout_seconds": 30
+}

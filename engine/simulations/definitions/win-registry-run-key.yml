@@ -1,0 +1,39 @@
+id: win-registry-run-key
+name: Autostart through a Run key
+description: Adds a value to the current user's Run key so that a program starts at every logon.
+technique: T1547.001
+related_techniques: [T1112]
+platform: windows
+references: ["https://attack.mitre.org/techniques/T1547/001/"]
+expected_telemetry:
+  - id: reg-start
+    description: reg.exe called with a Run key
+    category: process_creation
+    match:
+      program:
+        OriginalFileName: reg.exe
+      arguments:
+        CommandLine|contains: \CurrentVersion\Run
+  - id: run-value-set
+    description: Registry value written below the Run key
+    category: registry_set
+    match:
+      value:
+        TargetObject|contains: \CurrentVersion\Run\
+expected_detections:
+  - id: run-key
+    description: An alert for the new autostart entry
+    techniques: [T1547.001]
+    severity: medium
+synthetic:
+  steps:
+    - event: process
+      ref: reg
+      image: C:\Windows\System32\reg.exe
+      original_file_name: reg.exe
+      command_line: reg add HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run /v PurpleTeamTest /t REG_SZ /d "C:\Users\Public\start.vbs" /f
+      renamable: true
+    - event: registry_set
+      process: reg
+      offset: 0.2
+      data: {TargetObject: 'HKU\S-1-5-21-1004336348-1177238915-682003330-1104\SOFTWARE\Microsoft\Windows\CurrentVersion\Run\PurpleTeamTest', Details: 'C:\Users\Public\start.vbs'}

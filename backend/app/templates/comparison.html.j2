@@ -1,0 +1,17 @@
+{% extends "base.html.j2" %}
+{% import "macros.html.j2" as m %}
+{% block content %}
+{% set c = comparison %}
+{% if c.same_setup %}<p>Both campaigns ran the same simulations with the same seed and faults, so differences come from the detection rules.</p>
+{% else %}<p>The campaigns differ in simulations, faults or seed. Differences may not come from the rules alone.</p>{% endif %}
+<h2>Before: {{ c.before.name }}</h2><p class="meta">{{ c.before.created_at|time }}</p>
+{{ m.figures(c.before) }}
+<h2>After: {{ c.after.name }}</h2><p class="meta">{{ c.after.created_at|time }}</p>
+{{ m.figures(c.after) }}
+<h2>Changes</h2>
+<div class="figures">{% for name, count in c.changes.items() %}<div><b>{{ count }}</b><span>{{ name }}</span></div>{% endfor %}</div>
+<div class="scroll"><table><tr><th>Technique</th><th>Expectation</th><th>Change</th><th>Before</th><th>After</th></tr>
+{% for i in c["items"] %}<tr><td>{{ i.technique }}<br>{{ i.technique_name }}</td><td>{{ i.description }}<br><code>{{ i.simulation_id }}</code></td><td>{{ i.change }}</td>
+{% for side in (i.before, i.after) %}<td>{% if side %}{{ m.verdict(side.verdict) }}<br>{{ side.summary }}{% else %}not part of the campaign{% endif %}</td>{% endfor %}</tr>
+{% endfor %}</table></div>
+{% endblock %}

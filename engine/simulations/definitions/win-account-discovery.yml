@@ -1,0 +1,36 @@
+id: win-account-discovery
+name: Local account and group discovery
+description: Lists local users and the members of the administrators group.
+technique: T1087.001
+related_techniques: [T1069.001]
+platform: windows
+references: ["https://attack.mitre.org/techniques/T1087/001/"]
+expected_telemetry:
+  - id: net-queries
+    description: Two net.exe calls that list users and administrators
+    category: process_creation
+    min_count: 2
+    match:
+      program:
+        OriginalFileName: [net.exe, net1.exe]
+      arguments:
+        CommandLine|contains: [' user', ' localgroup ']
+expected_detections:
+  - id: account-discovery
+    description: An alert for the account queries
+    techniques: [T1087.001]
+    severity: low
+    max_latency_seconds: 600
+synthetic:
+  steps:
+    - event: process
+      image: C:\Windows\System32\net.exe
+      original_file_name: net.exe
+      command_line: net user
+      renamable: true
+    - event: process
+      image: C:\Windows\System32\net.exe
+      original_file_name: net.exe
+      command_line: net localgroup administrators
+      offset: 1.0
+      renamable: true

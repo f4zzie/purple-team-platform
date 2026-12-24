@@ -1,0 +1,12 @@
+{
+  "id": "linux-id",
+  "name": "Print user and group ids",
+  "technique": "T1033",
+  "platform": "linux",
+  "kind": "discovery",
+  "command": [
+    "/usr/bin/id"
+  ],
+  "cleanup": [],
+  "timeout_seconds": 30
+}

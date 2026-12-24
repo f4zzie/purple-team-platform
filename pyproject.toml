@@ -1,0 +1,92 @@
+[project]
+name = "purple-team-platform"
+version = "1.0.0"
+description = "Validates whether lab behaviour was logged, detected, how fast and how well, and which link in the chain broke."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+license = "Apache-2.0"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn>=0.32",
+  "pydantic>=2.9",
+  "pydantic-settings>=2.6",
+  "sqlalchemy>=2.0.36",
+  "alembic>=1.14",
+  "psycopg[binary]>=3.2",
+  "argon2-cffi>=23.1",
+  "cryptography>=44",
+  "pyyaml>=6.0.2",
+  "google-re2>=1.1",
+  "pysigma>=0.11",
+  "defusedxml>=0.7.1",
+  "httpx>=0.28",
+  "jinja2>=3.1.5",
+]
+
+[project.scripts]
+ptp = "backend.app.cli:main"
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3",
+  "pytest-cov>=6",
+  "pytest-xdist>=3.6",
+  "ruff>=0.8",
+  "mypy>=1.13",
+  "types-pyyaml",
+  "types-defusedxml",
+  "bandit>=1.8",
+  "pip-audit>=2.7",
+  "hypothesis>=6.120",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["backend", "engine", "integrations"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["frontend", "backend/migrations/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "S", "C4", "SIM", "RUF", "PT", "DTZ", "BLE"]
+ignore = ["E501", "S105", "B008", "RUF005", "RUF012", "SIM108", "RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S108", "PT011"]
+"tests/integration/test_go_agent.py" = ["S603", "S607", "PLW1510"]  # runs the agent built from this repository
+"scripts/**" = ["S603", "S607"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+packages = ["engine", "backend.app", "integrations"]
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["re2.*", "sigma.*", "argon2.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
+disallow_untyped_calls = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+markers = [
+  "postgres: needs PTP_TEST_POSTGRES_URL",
+  "e2e: browser test against a running server",
+]
+filterwarnings = ["error::sqlalchemy.exc.SAWarning"]
+
+[tool.coverage.run]
+source = ["engine", "backend/app", "integrations"]
+branch = true
+concurrency = ["thread"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true

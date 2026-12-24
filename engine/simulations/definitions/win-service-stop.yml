@@ -1,0 +1,34 @@
+id: win-service-stop
+name: Backup service stopped
+description: Emulates stopping and disabling a backup service, as ransomware does before encrypting. Only events are generated.
+technique: T1489
+related_techniques: [T1543.003, T1685]
+platform: windows
+references: ["https://attack.mitre.org/techniques/T1489/"]
+expected_telemetry:
+  - id: service-stop
+    description: net.exe or sc.exe called with stop
+    category: process_creation
+    match:
+      program:
+        OriginalFileName: [net.exe, net1.exe, sc.exe]
+      arguments:
+        CommandLine|contains: ' stop '
+expected_detections:
+  - id: service-stopped
+    description: An alert for the stopped service
+    techniques: [T1489]
+    severity: low
+synthetic:
+  integrity: High
+  steps:
+    - event: process
+      image: C:\Windows\System32\net.exe
+      original_file_name: net.exe
+      command_line: net stop "Backup Agent" /y
+      renamable: true
+    - event: process
+      image: C:\Windows\System32\sc.exe
+      original_file_name: sc.exe
+      command_line: sc.exe config BackupAgent start= disabled
+      offset: 0.9

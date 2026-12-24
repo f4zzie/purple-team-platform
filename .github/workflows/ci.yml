@@ -1,0 +1,74 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env: { POSTGRES_PASSWORD: test }
+        ports: ["127.0.0.1:5441:5432"]
+        options: --health-cmd pg_isready --health-interval 3s --health-retries 20
+    env:
+      AWS_ACCESS_KEY_ID: testing
+      AWS_SECRET_ACCESS_KEY: testing
+      AWS_EC2_METADATA_DISABLED: "true"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - uses: actions/setup-go@v6
+        with: { go-version-file: integrations/agent/go.mod, cache: false }
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run pytest --cov
+      - run: uv run pytest tests/db tests/api
+        env:
+          PTP_TEST_POSTGRES_URL: postgresql://postgres:test@127.0.0.1:5441/postgres
+      - run: uv run bandit -q -ll -r engine backend/app integrations scripts
+      - run: uv run pip-audit --skip-editable
+
+  agent:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: integrations/agent } }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version-file: integrations/agent/go.mod, cache: false }
+      - run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - run: go test ./...
+      - run: GOOS=windows go build -o /dev/null .
+
+  interface:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - uses: actions/setup-node@v5
+        with: { node-version: 24, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: uv sync --frozen --no-dev
+      - run: npm ci
+        working-directory: frontend
+      - run: npm audit
+        working-directory: frontend
+      - run: npm test
+        working-directory: frontend
+      - run: npx playwright install --with-deps chromium
+        working-directory: frontend
+      - run: npm run build && npm run e2e
+        working-directory: frontend
+
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -t purple-team-platform:ci .

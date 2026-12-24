@@ -1,0 +1,103 @@
+"""Who may call what. Every route names its minimum role through one of the annotated types below."""
+
+from __future__ import annotations
+
+import secrets
+from collections.abc import Callable, Iterator
+from typing import Annotated, cast
+
+from fastapi import Depends, Request
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from backend.app.config import Settings
+from backend.app.db import Database
+from backend.app.errors import Forbidden, Unauthenticated
+from backend.app.models import Agent, IngestToken, UserSession, now
+from backend.app.security import Signer, hash_token
+from backend.app.services import auth
+from backend.app.services.audit import Actor
+
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def get_config(request: Request) -> Settings:
+    return cast(Settings, request.app.state.settings)
+
+
+def get_db(request: Request) -> Iterator[Session]:
+    yield from cast(Database, request.app.state.db).session()
+
+
+def get_signer(request: Request) -> Signer:
+    return cast(Signer, request.app.state.signer)
+
+
+Db = Annotated[Session, Depends(get_db)]
+Config = Annotated[Settings, Depends(get_config)]
+Sign = Annotated[Signer, Depends(get_signer)]
+
+
+def client_ip(request: Request) -> str:
+    return request.client.host if request.client else ""
+
+
+def cookie_name(settings: Settings) -> str:
+    # The __Host- prefix makes browsers insist on Secure, Path=/ and no Domain.
+    return "__Host-ptp_session" if settings.secure_cookies else "ptp_session"
+
+
+def current_session(request: Request, db: Db, settings: Config) -> UserSession:
+    session = auth.find_session(db, settings, request.cookies.get(cookie_name(settings)))
+    if session is None:
+        raise Unauthenticated("Please sign in")
+    if request.method not in SAFE_METHODS:
+        sent = request.headers.get("x-csrf-token", "")
+        if not secrets.compare_digest(sent.encode(), session.csrf_token.encode()):
+            raise Forbidden("The CSRF token is missing or wrong", code="csrf_failed")
+    return session
+
+
+CurrentSession = Annotated[UserSession, Depends(current_session)]
+
+
+def _require(role: str) -> Callable[[Request, UserSession], Actor]:
+    def check(request: Request, session: CurrentSession) -> Actor:
+        user = session.user
+        if auth.ROLES.index(user.role) < auth.ROLES.index(role):
+            raise Forbidden(f"This needs the role '{role}'")
+        return Actor(user.username, user.id, user.role, client_ip(request))
+
+    check.__name__ = f"require_{role}"
+    return check
+
+
+Viewer = Annotated[Actor, Depends(_require("viewer"))]
+Analyst = Annotated[Actor, Depends(_require("analyst"))]
+Admin = Annotated[Actor, Depends(_require("admin"))]
+
+
+def _bearer(request: Request) -> str:
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise Unauthenticated("A bearer token is required", headers={"WWW-Authenticate": "Bearer"})
+    return token.strip()
+
+
+def current_agent(request: Request, db: Db) -> Agent:
+    agent = db.scalar(select(Agent).where(Agent.token_hash == hash_token(_bearer(request))))
+    if agent is None or agent.revoked_at is not None:
+        raise Unauthenticated("The agent token is not valid")
+    return agent
+
+
+def current_ingest_token(request: Request, db: Db) -> IngestToken:
+    token = db.scalar(select(IngestToken).where(IngestToken.token_hash == hash_token(_bearer(request))))
+    if token is None or token.revoked_at is not None:
+        raise Unauthenticated("The ingest token is not valid")
+    token.last_used_at = now()
+    return token
+
+
+CurrentAgent = Annotated[Agent, Depends(current_agent)]
+CurrentIngestToken = Annotated[IngestToken, Depends(current_ingest_token)]

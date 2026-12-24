@@ -1,0 +1,24 @@
+id: linux-history-clear
+name: Shell history removed
+description: Deletes the shell history of root to hide earlier commands.
+technique: T1070.003
+related_techniques: [T1070.004]
+platform: linux
+references: ["https://attack.mitre.org/techniques/T1070/003/"]
+expected_telemetry:
+  - id: rm-start
+    description: rm called with the history file
+    category: process_creation
+    match:
+      program:
+        CommandLine|contains: .bash_history
+expected_detections:
+  - id: history-clearing
+    description: An alert for the removed history
+    techniques: [T1070.003]
+    severity: medium
+synthetic:
+  steps:
+    - event: process
+      image: /usr/bin/rm
+      command_line: rm /root/.bash_history

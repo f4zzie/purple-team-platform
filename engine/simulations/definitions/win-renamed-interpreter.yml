@@ -1,0 +1,28 @@
+id: win-renamed-interpreter
+name: Renamed command interpreter
+description: Copies cmd.exe under another name and runs it from a public directory, so that rules looking for the file name see nothing.
+technique: T1036.003
+related_techniques: [T1059.003]
+platform: windows
+references: ["https://attack.mitre.org/techniques/T1036/003/"]
+expected_telemetry:
+  - id: renamed-start
+    description: A process whose PE name is Cmd.Exe but whose file name is not
+    category: process_creation
+    match:
+      program:
+        OriginalFileName: Cmd.Exe
+      usual_name:
+        Image|endswith: \cmd.exe
+      condition: program and not usual_name
+expected_detections:
+  - id: masquerading
+    description: An alert for the renamed system binary
+    techniques: [T1036.003]
+    severity: medium
+synthetic:
+  steps:
+    - event: process
+      image: C:\Users\Public\notes.exe
+      original_file_name: Cmd.Exe
+      command_line: C:\Users\Public\notes.exe /c echo {marker}

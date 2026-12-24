@@ -1,0 +1,43 @@
+id: win-service-install
+name: New Windows service
+description: Installs a service with sc.exe that runs a command interpreter, a common persistence and privilege escalation step.
+technique: T1543.003
+related_techniques: [T1569.002]
+platform: windows
+references: ["https://attack.mitre.org/techniques/T1543/003/"]
+expected_telemetry:
+  - id: sc-create
+    description: sc.exe called with create
+    category: process_creation
+    match:
+      program:
+        OriginalFileName: sc.exe
+      arguments:
+        CommandLine|contains|all: [create, binPath]
+  - id: service-installed
+    description: System event 7045, a service was installed
+    service: system
+    process_bound: false
+    match:
+      service:
+        EventID: 7045
+        ServiceName: PurpleTeamTest
+expected_detections:
+  - id: service-creation
+    description: An alert for the new service
+    techniques: [T1543.003]
+    severity: medium
+synthetic:
+  integrity: High
+  steps:
+    - event: process
+      image: C:\Windows\System32\sc.exe
+      original_file_name: sc.exe
+      command_line: sc.exe create PurpleTeamTest binPath= "C:\Windows\System32\cmd.exe /c echo {marker}" start= demand
+      renamable: true
+    - event: windows_event
+      channel: System
+      provider: Service Control Manager
+      event_id: 7045
+      offset: 0.4
+      data: {ServiceName: PurpleTeamTest, ImagePath: 'C:\Windows\System32\cmd.exe /c echo {marker}', ServiceType: user mode service, StartType: demand start, AccountName: LocalSystem}

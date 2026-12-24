@@ -1,0 +1,34 @@
+id: win-office-macro
+name: Office document starts a shell
+description: Word starts a command interpreter, as a malicious macro in an e-mail attachment would.
+technique: T1566.001
+related_techniques: [T1204.002, T1059.003, T1059.001]
+platform: windows
+references: ["https://attack.mitre.org/techniques/T1566/001/"]
+expected_telemetry:
+  - id: office-child
+    description: A command interpreter whose parent is Word
+    category: process_creation
+    match:
+      child:
+        ParentImage|endswith: \WINWORD.EXE
+        OriginalFileName: [Cmd.Exe, PowerShell.EXE]
+expected_detections:
+  - id: office-shell
+    description: An alert for the shell below an Office program
+    techniques: [T1566.001, T1204.002]
+    severity: high
+synthetic:
+  steps:
+    - event: process
+      ref: word
+      image: C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE
+      original_file_name: WinWord.exe
+      command_line: '"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE" /n "C:\Users\jdoe\Downloads\invoice.docm"'
+    - event: process
+      parent: word
+      image: C:\Windows\System32\cmd.exe
+      original_file_name: Cmd.Exe
+      command_line: cmd.exe /c echo {marker}
+      offset: 2.0
+      renamable: true

@@ -1,0 +1,22 @@
+{% macro verdict(v) %}<span class="v {{ tone(v) }}">{{ labels[v] }}</span>{% endmacro %}
+{% macro figures(m) %}
+<div class="figures">
+<div><b>{{ m.detection_rate|percent }}</b><span>detected, {{ m.detected }} of {{ m.judged }} judged</span></div>
+<div><b>{{ m.telemetry_rate|percent }}</b><span>with full telemetry, {{ m.judged }} of {{ m.executed }} executed</span></div>
+<div><b>{{ m.median_latency_seconds|seconds }}</b><span>median time to alert</span></div>
+<div><b>{{ m.mean_quality if m.mean_quality is not none else "-" }}</b><span>mean alert quality of 100</span></div>
+</div>
+{% endmacro %}
+{% macro suggestions(items) %}
+{% if items %}
+<h2>Suggestions</h2>
+{% for s in items %}
+<div class="card">
+<h3>{{ s.title }}</h3>
+<p class="meta">{{ s.simulation }}, {{ s.technique }}. Status: {{ s.status }}{% if s.decided_by %} by {{ s.decided_by }}{% endif %}. {% if s.validation.status == "validated_offline" %}Validated offline: {{ s.validation.run_hits }} hit(s) in the run, none in {{ s.validation.baseline_events }} comparable benign events.{% elif s.validation.status == "needs_review" %}Needs review.{% endif %}</p>
+<p>{{ s.rationale }}</p>
+{% if s.content %}<pre>{{ s.content }}</pre>{% endif %}
+</div>
+{% endfor %}
+{% endif %}
+{% endmacro %}

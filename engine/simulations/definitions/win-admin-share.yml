@@ -1,0 +1,38 @@
+id: win-admin-share
+name: Access to an administrative share
+description: Connects to the ADMIN$ share of another lab host, the first step of many lateral movement tools.
+technique: T1021.002
+platform: windows
+references: ["https://attack.mitre.org/techniques/T1021/002/"]
+expected_telemetry:
+  - id: net-use
+    description: net.exe called with an administrative share
+    category: process_creation
+    match:
+      program:
+        OriginalFileName: [net.exe, net1.exe]
+      arguments:
+        CommandLine|contains: [\ADMIN$, \C$]
+  - id: smb-connection
+    description: Outgoing connection to port 445
+    category: network_connection
+    process_bound: false
+    match:
+      smb:
+        DestinationPort: 445
+        DestinationIp|cidr: 10.10.20.0/24
+expected_detections:
+  - id: admin-share
+    description: An alert for the use of the administrative share
+    techniques: [T1021.002]
+    severity: medium
+synthetic:
+  steps:
+    - event: process
+      image: C:\Windows\System32\net.exe
+      original_file_name: net.exe
+      command_line: net use \\10.10.20.15\ADMIN$ /user:LAB\svc-deploy
+      renamable: true
+    - event: network
+      offset: 0.4
+      data: {Image: System, ProcessId: 4, ProcessGuid: '{00000000-0000-0000-0000-000000000004}', User: 'NT AUTHORITY\SYSTEM', DestinationIp: 10.10.20.15, DestinationPort: 445}

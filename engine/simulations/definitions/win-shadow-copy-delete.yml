@@ -1,0 +1,30 @@
+id: win-shadow-copy-delete
+name: Shadow copies deleted
+description: Emulates the traces of removing all volume shadow copies, which ransomware does before encrypting. Only events are generated.
+technique: T1490
+related_techniques: [T1070]
+platform: windows
+references: ["https://attack.mitre.org/techniques/T1490/"]
+expected_telemetry:
+  - id: vssadmin-delete
+    description: vssadmin.exe called with 'delete shadows'
+    category: process_creation
+    match:
+      program:
+        OriginalFileName: VSSADMIN.EXE
+      arguments:
+        CommandLine|contains|all: [delete, shadows]
+expected_detections:
+  - id: recovery-inhibited
+    description: An alert for the deleted shadow copies
+    techniques: [T1490]
+    severity: high
+    max_latency_seconds: 60
+synthetic:
+  integrity: High
+  steps:
+    - event: process
+      image: C:\Windows\System32\vssadmin.exe
+      original_file_name: VSSADMIN.EXE
+      command_line: vssadmin.exe delete shadows /all /quiet
+      renamable: true

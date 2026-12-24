@@ -1,0 +1,38 @@
+id: win-network-config
+name: Network configuration discovery
+description: Reads the address configuration, the ARP cache and the routing table.
+technique: T1016
+related_techniques: [T1018]
+platform: windows
+references: ["https://attack.mitre.org/techniques/T1016/"]
+expected_telemetry:
+  - id: network-queries
+    description: ipconfig, arp and route in close succession
+    category: process_creation
+    min_count: 3
+    match:
+      program:
+        OriginalFileName: [ipconfig.exe, arp.exe, route.exe]
+expected_detections:
+  - id: network-discovery
+    description: An alert for the network queries
+    techniques: [T1016]
+    severity: low
+    max_latency_seconds: 600
+synthetic:
+  steps:
+    - event: process
+      image: C:\Windows\System32\ipconfig.exe
+      original_file_name: ipconfig.exe
+      command_line: ipconfig /all
+    - event: process
+      image: C:\Windows\System32\ARP.EXE
+      original_file_name: arp.exe
+      command_line: arp -a
+      offset: 0.8
+    - event: process
+      image: C:\Windows\System32\ROUTE.EXE
+      original_file_name: route.exe
+      command_line: route print
+      offset: 1.6
+lab_agent: {test_id: windows-ipconfig, sha256: 8e3110e8e03c26b951de2c94a662f5969a17871b327382014483e999a094415c}

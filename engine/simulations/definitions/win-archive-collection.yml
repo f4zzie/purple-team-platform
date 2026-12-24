@@ -1,0 +1,38 @@
+id: win-archive-collection
+name: Password-protected archive
+description: Packs documents into an encrypted archive with a command line archiver, as done before exfiltration.
+technique: T1560.001
+platform: windows
+references: ["https://attack.mitre.org/techniques/T1560/001/"]
+expected_telemetry:
+  - id: archiver-start
+    description: 7-Zip called with a password option
+    category: process_creation
+    match:
+      program:
+        OriginalFileName: 7z.exe
+      arguments:
+        CommandLine|contains: ' -p'
+  - id: archive-written
+    description: The archive file
+    category: file_event
+    match:
+      file:
+        TargetFilename|endswith: .7z
+expected_detections:
+  - id: archive-staging
+    description: An alert for the encrypted archive
+    techniques: [T1560.001]
+    severity: medium
+synthetic:
+  steps:
+    - event: process
+      ref: zip
+      image: C:\Program Files\7-Zip\7z.exe
+      original_file_name: 7z.exe
+      command_line: 7z.exe a -pExample -mhe=on C:\Users\Public\stage.7z C:\Users\jdoe\Documents\*.docx
+      renamable: true
+    - event: file
+      process: zip
+      offset: 0.7
+      data: {TargetFilename: 'C:\Users\Public\stage.7z'}
