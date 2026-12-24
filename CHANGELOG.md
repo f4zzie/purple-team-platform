@@ -27,6 +27,7 @@ The version number was lowered on purpose: "1.0.0" promised a maturity that the 
 - Container images are pinned to digests, Actions to commits. Both containers run without root, on a read-only file system, with limits.
 
 ### Fixed
+- Select Go 1.27.5 for agent CI. The dependency checker requires Go 1.26 or newer.
 - Sign-in limits are counted atomically and can no longer lock out a user from a known browser.
 - Five defects in reading real Wazuh and auditd records: different events were merged, times were those of the analysis, what a control had refused was lost, enriched records were cut, and archive records of low rules counted as alerts. Import telemetry again if it came from Wazuh.
 - Changes are committed before the answer is sent. Before, a client could be told that a lost write had succeeded.
