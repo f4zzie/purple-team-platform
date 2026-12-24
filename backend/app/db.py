@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -62,6 +63,7 @@ class Database:
     def __init__(self, url: str):
         self.engine = make_engine(url)
         self.sessions = sessionmaker(self.engine, expire_on_commit=False)
+        self.wake = threading.Event()  # there is new work for the background jobs
 
     def session(self) -> Iterator[Session]:
         """One transaction per request: commit on success, roll back on any error."""
@@ -69,6 +71,8 @@ class Database:
             try:
                 yield session
                 session.commit()
+                if session.info.pop("jobs", False):
+                    self.wake.set()
             except BaseException:
                 session.rollback()
                 raise

@@ -3,7 +3,7 @@
 ## Not tested live
 - **Wazuh**: the client was tested against a local TLS server that imitates the indexer and the manager, never against a real Wazuh.
 - **Windows**: no Windows host was available. The Windows agent compiles; its process isolation was not run. Windows and Sysmon parsing was tested with the events that SigmaHQ publishes.
-- **Agent execution**: only with the harmless `echo` test on Linux. The other definitions were checked, not run.
+- **Agent execution**: only with harmless test programs (`echo`, `false`) on Linux. The other definitions were checked, not run.
 - **macOS**, reverse proxies and browsers other than Chromium were not tested.
 
 ## Sigma
@@ -31,7 +31,7 @@
 - Nothing is deployed to a SIEM.
 
 ## Operation
-- One process, evaluation inside the request. Meant for one team, not for continuous ingestion of a whole network.
+- One background worker per server process judges one run after another. Meant for one team, not for continuous ingestion of a whole network. While it computes, other requests are answered, but share the processor with it.
 - No deletion or retention of events in the interface, no single sign-on, no second factor, no notifications.
 - Behind a proxy every client has the proxy's address, so sign-in limits per address apply to all together.
 - An authorisation that is revoked does not stop a job the agent has already fetched; such a job expires after 15 minutes.

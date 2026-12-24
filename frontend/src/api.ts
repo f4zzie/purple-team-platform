@@ -1,5 +1,7 @@
 /** The only place that talks to the server. */
 
+import type { Job } from "./types";
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -71,3 +73,16 @@ export const get = <T>(path: string, params?: Params, signal?: AbortSignal) =>
   request<T>("GET", url(path, params), undefined, signal);
 export const post = <T>(path: string, body: unknown = {}) => request<T>("POST", url(path), body);
 export const patch = <T>(path: string, body: unknown) => request<T>("PATCH", url(path), body);
+
+export const isOpen = (job: Job | null | undefined): boolean => job?.state === "queued" || job?.state === "running";
+
+/** Waits for work that the server does in the background, asking less and less often. A failed job is an error. */
+export async function finished(job: Job | null): Promise<Job | null> {
+  let current = job;
+  for (let pause = 250; current && isOpen(current); pause = Math.min(pause * 1.5, 5000)) {
+    await new Promise((resolve) => setTimeout(resolve, pause));
+    current = await get<Job>(`/jobs/${current.id}`);
+  }
+  if (current?.state === "failed") throw new ApiError(current.error, 0, "job_failed", "");
+  return current;
+}

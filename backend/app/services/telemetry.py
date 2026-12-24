@@ -317,8 +317,16 @@ def wazuh_client(settings: Settings) -> WazuhClient:
     )
 
 
-def pull_wazuh(db: Session, settings: Settings, actor: Actor, run: Run) -> IngestBatch:
-    """Fetch the alerts and, if archived, the events of the run's host and window."""
+def check_wazuh(settings: Settings, run: Run) -> None:
+    """What can be refused before anything is fetched."""
+    if run.data_origin != "lab" or run.started_at is None or run.ended_at is None:
+        raise Invalid("Only finished lab runs can be filled from Wazuh")
+    with wazuh_client(settings):
+        pass
+
+
+def fetch_wazuh(settings: Settings, run: Run) -> ParseResult:
+    """The alerts and, if archived, the events of the run's host and window. Writes nothing."""
     if run.data_origin != "lab" or run.started_at is None or run.ended_at is None:
         raise Invalid("Only finished lab runs can be filled from Wazuh")
     start, end = run.started_at - timedelta(minutes=5), min(run.ended_at + timedelta(hours=1), now())
@@ -327,10 +335,10 @@ def pull_wazuh(db: Session, settings: Settings, actor: Actor, run: Run) -> Inges
             documents = client.archives(run.host, start, end) + client.alerts(run.host, start, end)
     except OutboundError as exc:
         raise UpstreamFailed(f"Wazuh: {exc}") from exc
-    if not documents:
-        parsed = ParseResult()
-    else:
-        parsed = normalize.parse(json.dumps(documents), "wazuh")
-    batch = store(db, actor, parsed, origin="lab", channel="wazuh", parser="wazuh", label=f"Run {run.id}")
-    audit.record(db, actor, "telemetry.wazuh_pull", "run", run.id, events=batch.events, alerts=batch.alerts)
+    return normalize.parse(json.dumps(documents), "wazuh") if documents else ParseResult()
+
+
+def store_wazuh(db: Session, actor: Actor, run_id: str, parsed: ParseResult) -> IngestBatch:
+    batch = store(db, actor, parsed, origin="lab", channel="wazuh", parser="wazuh", label=f"Run {run_id}")
+    audit.record(db, actor, "telemetry.wazuh_pull", "run", run_id, events=batch.events, alerts=batch.alerts)
     return batch

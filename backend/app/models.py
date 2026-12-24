@@ -4,7 +4,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import ForeignKey, Index, String, Text, UniqueConstraint
+from sqlalchemy import ForeignKey, Index, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.db import Base, Json
@@ -226,6 +226,38 @@ class AgentJob(Base):
     created_at: Mapped[datetime] = mapped_column(default=now)
     expires_at: Mapped[datetime]
     result: Mapped[dict[str, Any] | None]
+
+
+class Job(Base):
+    """Work that would keep an HTTP request waiting; see services/jobs.py."""
+
+    __tablename__ = "jobs"
+    __table_args__ = (
+        Index(
+            "uq_jobs_waiting",
+            "key",
+            unique=True,
+            sqlite_where=text("state = 'queued'"),
+            postgresql_where=text("state = 'queued'"),
+        ),
+    )
+    id: Mapped[str] = mapped_column(Id, primary_key=True, default=new_id)
+    kind: Mapped[str] = mapped_column(String(16))  # evaluate | wazuh | campaign
+    key: Mapped[str] = mapped_column(String(64))
+    subject: Mapped[str] = mapped_column(Id, default="", index=True)  # the run or campaign it is about, if one
+    label: Mapped[str] = mapped_column(Name)
+    params: Mapped[dict[str, Any]]
+    state: Mapped[str] = mapped_column(String(16), default="queued", index=True)  # queued | running | done | failed
+    attempts: Mapped[int] = mapped_column(default=0)
+    joined: Mapped[int] = mapped_column(default=0)  # later requests that share this job
+    done: Mapped[int] = mapped_column(default=0)
+    total: Mapped[int] = mapped_column(default=1)
+    result: Mapped[dict[str, Any] | None]
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    created_by: Mapped[str] = mapped_column(Short)
+    started_at: Mapped[datetime | None]
+    finished_at: Mapped[datetime | None]
 
 
 class IngestToken(Base):

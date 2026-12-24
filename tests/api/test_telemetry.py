@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 
 from backend.app.models import EventRow, Run
-from tests.conftest import ok, refused
+from tests.conftest import finished, judged, ok, refused
 
 HOST = "WIN-LAB-07"
 
@@ -81,12 +81,15 @@ def manual_run(client: TestClient, target: str, minutes_ago: int = 60) -> dict[s
         "started_at": start.isoformat(),
         "ended_at": (start + timedelta(minutes=2)).isoformat(),
     }
-    return ok(client.post("/api/v1/runs/external", json=body), 201)
+    return judged(client, client.post("/api/v1/runs/external", json=body))
 
 
-def upload(client: TestClient, records: Any, **extra: Any) -> dict[str, Any]:
+def upload(client: TestClient, records: Any, state: str = "done", **extra: Any) -> dict[str, Any]:
     content = records if isinstance(records, str) else "\n".join(json.dumps(r) for r in records)
-    return ok(client.post("/api/v1/telemetry/upload", json={"content": content, **extra}))
+    answer = ok(client.post("/api/v1/telemetry/upload", json={"content": content, **extra}))
+    if answer["job"]:
+        answer["job"] = finished(client, answer["job"], state)
+    return answer
 
 
 def test_a_manual_run_from_silence_to_detection(analyst: TestClient, target: str) -> None:
@@ -99,21 +102,21 @@ def test_a_manual_run_from_silence_to_detection(analyst: TestClient, target: str
     # The source works, but the expected event is not there: not a collection gap any more.
     other = sysmon(start + timedelta(seconds=5), "notepad.exe", 50, 1, "C:\\Windows\\System32\\notepad.exe")
     result = upload(analyst, [other])
-    assert result["evaluated"] == [
+    assert result["job"]["result"]["evaluated"] == [
         {"run_id": run["id"], "before": "TELEMETRY_MISSING", "after": "TELEMETRY_PARTIAL", "error": None}
     ]
     detail = ok(analyst.get(f"/api/v1/runs/{run['id']}"))
     assert detail["verdicts"][0]["reason"] == "SOURCE_ACTIVE_EVENT_ABSENT"
 
     event = sysmon(start + timedelta(seconds=10), "whoami /all", 51, 2)
-    assert upload(analyst, [event])["evaluated"][0]["after"] == "MISSED_NO_RULE"
+    assert upload(analyst, [event])["job"]["result"]["evaluated"][0]["after"] == "MISSED_NO_RULE"
 
     # The alert arrives through Wazuh and names the same Windows event.
     result = upload(analyst, [wazuh_alert(start + timedelta(seconds=25), event)])
     assert result["parser"] == "wazuh"
     assert (result["events"], result["alerts"], result["duplicates"]) == (0, 1, 1)
     # Nobody put the marker into the command line, so another start of whoami could be meant.
-    assert result["evaluated"][0]["after"] == "POSSIBLY_DETECTED"
+    assert result["job"]["result"]["evaluated"][0]["after"] == "POSSIBLY_DETECTED"
     detail = ok(analyst.get(f"/api/v1/runs/{run['id']}"))
     assert detail["verdicts"][0]["latency_seconds"] == pytest.approx(15, abs=1.1)
     assert "WEAK_CORRELATION" in detail["verdicts"][0]["flags"]
@@ -131,7 +134,7 @@ def test_uploading_twice_changes_nothing(analyst: TestClient, target: str, db: A
 def test_synthetic_and_lab_data_never_mix(analyst: TestClient, target: str) -> None:
     """A synthetic run on a host of the same name must not serve as evidence for a lab run."""
     body = {"simulation_id": "win-user-discovery", "host": HOST}
-    synthetic = ok(analyst.post("/api/v1/runs/synthetic", json=body), 201)
+    synthetic = judged(analyst, analyst.post("/api/v1/runs/synthetic", json=body))
     run = manual_run(analyst, target, minutes_ago=11)
     assert synthetic["verdict"] != "TELEMETRY_MISSING"
     assert run["verdict"] == "TELEMETRY_MISSING"
@@ -142,9 +145,8 @@ def test_running_and_finishing_by_hand(analyst: TestClient, target: str) -> None
     run = ok(analyst.post("/api/v1/runs/external", json=body), 201)
     assert (run["status"], run["verdict"]) == ("running", None)
     refused(analyst.post(f"/api/v1/runs/{run['id']}/evaluate"), 409, "conflict")
-    done = ok(analyst.post(f"/api/v1/runs/{run['id']}/finish"))
-    assert done["verdict"] == "TELEMETRY_MISSING"
-    detail = ok(analyst.get(f"/api/v1/runs/{run['id']}"))
+    detail = judged(analyst, analyst.post(f"/api/v1/runs/{run['id']}/finish"), 200)
+    assert detail["verdict"] == "TELEMETRY_MISSING"
     assert "PROVISIONAL" in detail["verdicts"][0]["flags"]
     refused(analyst.post(f"/api/v1/runs/{run['id']}/finish"), 409, "conflict")
     other = ok(analyst.post("/api/v1/runs/external", json=body), 201)
@@ -231,9 +233,10 @@ def test_an_overfull_window_is_an_error_not_a_false_gap(
     start = datetime.fromisoformat(run["started_at"])
     app.state.settings.event_load_limit = 100
     records = [sysmon(start + timedelta(milliseconds=i), f"x{i}", 1000 + i, 1000 + i) for i in range(101)]
-    result = upload(analyst, records)
-    assert "more than 100 events" in result["evaluated"][0]["error"]
-    refused(analyst.post(f"/api/v1/runs/{run['id']}/evaluate"), 422, "window_too_large")
+    result = upload(analyst, records, "failed")
+    assert "more than 100 events" in result["job"]["error"]
+    again = ok(analyst.post(f"/api/v1/runs/{run['id']}/evaluate"), 202)
+    assert "more than 100 events" in finished(analyst, again["job"], "failed")["error"]
     assert db.get(Run, run["id"]).verdict == "TELEMETRY_MISSING"
 
 

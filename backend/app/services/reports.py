@@ -231,6 +231,7 @@ def campaign_report(db: Session, campaign_id: str) -> Report:
             "created_by": campaign.created_by,
             "seed": campaign.seed,
             "runs": len(ids),
+            "planned_runs": len(campaign.items),
         },
         "metrics": campaigns.metrics([v for _, v in pairs]),
         "verdicts": [

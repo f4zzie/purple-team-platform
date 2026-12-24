@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from backend.app.models import AgentJob, Authorization
-from tests.conftest import ok, refused
+from tests.conftest import finished, ok, refused
 
 HOST = "lnx-lab-09"
 
@@ -71,6 +71,15 @@ def authorize(admin: TestClient, agent: FakeAgent, **changes: Any) -> dict[str, 
     return ok(admin.post("/api/v1/authorizations", json=body | changes), 201)
 
 
+def run_of(client: TestClient, run_id: str) -> dict[str, Any]:
+    """The run, once a job that concerns it is over."""
+    run = ok(client.get(f"/api/v1/runs/{run_id}"))
+    if run["job"]:
+        finished(client, run["job"])
+        run = ok(client.get(f"/api/v1/runs/{run_id}"))
+    return run
+
+
 def queue(client: TestClient, agent: FakeAgent, mode: str = "dry_run", auth: str | None = None) -> Any:
     body = {"simulation_id": "linux-user-discovery", "agent_id": agent.id, "mode": mode, "authorization_id": auth}
     return client.post("/api/v1/runs/agent", json=body)
@@ -99,7 +108,7 @@ def test_dry_run_is_reported_as_not_executed(analyst: TestClient, agent: FakeAge
     job = agent.job()
     refused(agent.report(job["job_id"], "completed"), 422, "invalid")
     assert agent.report(job["job_id"], "dry_run", detail="Would run: /usr/bin/id").status_code == 204
-    done = ok(analyst.get(f"/api/v1/runs/{run['id']}"))
+    done = run_of(analyst, run["id"])
     assert (done["status"], done["verdict"]) == ("dry_run", "NOT_EXECUTED")
     assert "nothing was executed" in done["verdicts"][0]["summary"]
     refused(agent.report(job["job_id"], "dry_run"), 409, "conflict")
@@ -122,7 +131,7 @@ def test_execution_needs_a_fitting_authorisation(admin: TestClient, analyst: Tes
     assert job["authorization"]["id"] == good["id"]
     assert job["authorization"]["targets"] == [HOST]
     assert agent.report(job["job_id"], "completed", exit_code=0, pid=4711, output="uid=1000").status_code == 204
-    done = ok(analyst.get(f"/api/v1/runs/{run['id']}"))
+    done = run_of(analyst, run["id"])
     assert (done["status"], done["agent_pid"], done["verdict"]) == ("completed", 4711, "TELEMETRY_MISSING")
 
 
@@ -131,7 +140,7 @@ def test_revoking_stops_a_waiting_job(admin: TestClient, analyst: TestClient, ag
     run = ok(queue(analyst, agent, "execute", good["id"]), 201)
     ok(admin.post(f"/api/v1/authorizations/{good['id']}/revoke"))
     assert agent.poll().status_code == 204
-    done = ok(analyst.get(f"/api/v1/runs/{run['id']}"))
+    done = run_of(analyst, run["id"])
     assert (done["status"], done["verdict"]) == ("refused", "NOT_EXECUTED")
     assert "revoked" in done["status_reason"]
 
@@ -208,7 +217,7 @@ def test_unanswered_jobs_expire(analyst: TestClient, agent: FakeAgent, db: Any) 
     job.expires_at = datetime.now(UTC) - timedelta(seconds=1)
     db.commit()
     assert agent.poll().status_code == 204
-    done = ok(analyst.get(f"/api/v1/runs/{run['id']}"))
+    done = run_of(analyst, run["id"])
     assert (done["status"], done["verdict"]) == ("expired", "NOT_EXECUTED")
 
 
@@ -221,7 +230,7 @@ def test_a_lost_result_is_not_called_not_executed(
     job = db.scalars(select(AgentJob)).one()
     job.expires_at = datetime.now(UTC) - timedelta(seconds=1)
     db.commit()
-    done = ok(analyst.get(f"/api/v1/runs/{run['id']}"))
+    done = run_of(analyst, run["id"])
     assert (done["status"], done["execution"], done["verdict"]) == ("no_result", "UNKNOWN", "INSUFFICIENT_EVIDENCE")
 
 
@@ -239,7 +248,7 @@ def test_the_outcome_of_the_program_decides_what_can_be_said(
 ) -> None:
     run = ok(queue(analyst, agent, "execute", authorize(admin, agent)["id"]), 201)
     assert agent.report(agent.job()["job_id"], **result).status_code == 204
-    done = ok(analyst.get(f"/api/v1/runs/{run['id']}"))
+    done = run_of(analyst, run["id"])
     assert (done["execution"], done["verdict"]) == (execution, verdict)
 
 
@@ -248,7 +257,7 @@ def test_a_wrong_agent_clock_is_measured(analyst: TestClient, agent: FakeAgent) 
     job = agent.job()
     late = {k: when(seconds=90) for k in ("started_at", "ended_at", "agent_time")}
     assert agent.report(job["job_id"], "dry_run", **late).status_code == 204
-    done = ok(analyst.get(f"/api/v1/runs/{run['id']}"))
+    done = run_of(analyst, run["id"])
     assert done["clock_skew_seconds"] == pytest.approx(90, abs=2)
     assert datetime.fromisoformat(done["started_at"]) <= datetime.now(UTC)
 

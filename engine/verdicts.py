@@ -285,12 +285,11 @@ def check_telemetry(
     working, but the expected event is not there) are different findings with different remedies.
     """
     selections, conditions = parse_detection_map(expectation.detection())
+    near = corr.in_window | corr.events.keys()  # once: as part of the loop it made the evaluation quadratic
+    host = host_key(facts.window.host)
     feed = [
-        e
-        for e in events
-        if e.id in corr.in_window | corr.events.keys() and _in_feed(expectation, definition.platform, e)
+        e for e in events if e.id in near and _in_feed(expectation, definition.platform, e) and host_key(e.host) == host
     ]
-    feed = [e for e in feed if host_key(e.host) == host_key(facts.window.host)]
     hits, unrelated, usable = [], 0, []
     for event in feed:
         if event.id in corr.foreign:

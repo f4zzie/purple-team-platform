@@ -38,6 +38,15 @@ export function useApi<T>(path: string | null, params?: Params): Loaded<T> {
   return { data: key === null ? undefined : state.data, error: state.error, loading: key !== null && state.loading, reload };
 }
 
+/** Loads the resource again as long as something is still going on there. */
+export function usePolling(active: boolean, reload: () => void, seconds: number): void {
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(reload, seconds * 1000);
+    return () => clearInterval(timer);
+  }, [active, reload, seconds]);
+}
+
 export function asApiError(error: unknown): ApiError {
   return error instanceof ApiError ? error : new ApiError(String(error), 0, "client", "");
 }

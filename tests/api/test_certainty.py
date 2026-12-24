@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tests.api.test_loop import enable_shipped_rules
-from tests.conftest import ok, refused
+from tests.conftest import judged, ok, refused
 
 SIMULATION = "win-powershell-encoded"
 TECHNIQUE = "T1059.001"
@@ -18,8 +18,8 @@ TECHNIQUE = "T1059.001"
 
 def synthetic(client: TestClient, **options: Any) -> dict[str, Any]:
     enable_shipped_rules(client)
-    run = ok(client.post("/api/v1/runs/synthetic", json={"simulation_id": SIMULATION, "options": options}), 201)
-    return ok(client.get(f"/api/v1/runs/{run['id']}"))
+    body = {"simulation_id": SIMULATION, "options": options}
+    return judged(client, client.post("/api/v1/runs/synthetic", json=body))
 
 
 def state(client: TestClient) -> tuple[str, dict[str, int], dict[str, Any]]:
@@ -82,7 +82,7 @@ def test_an_error_and_a_block_are_told_apart(analyst: TestClient) -> None:
     html = analyst.get(f"/api/v1/reports/run/{blocked['id']}").text
     assert "prevented by a security control" in html
     assert "Defender attack surface reduction" in html
-    again = ok(analyst.post(f"/api/v1/runs/{blocked['id']}/evaluate"))
+    again = judged(analyst, analyst.post(f"/api/v1/runs/{blocked['id']}/evaluate"), 202)
     assert (again["execution"], again["verdict"]) == ("PREVENTED", "PREVENTED")
 
 

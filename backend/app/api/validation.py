@@ -11,10 +11,12 @@ from sqlalchemy import func, select
 from backend.app.api.common import AwareDatetime, Body, Filter, Limit, Note, Offset, Origin, Title, Uuid, page, pick
 from backend.app.api.library import SimId
 from backend.app.deps import Analyst, Config, Db, Sign, Viewer
+from backend.app.errors import Conflict
 from backend.app.models import (
     AlertRow,
     Campaign,
     EventRow,
+    Job,
     Rule,
     Run,
     RunAlert,
@@ -24,7 +26,7 @@ from backend.app.models import (
     SuggestionRow,
     VerdictRow,
 )
-from backend.app.services import audit, campaigns, improve, lab, rules, runs, telemetry
+from backend.app.services import campaigns, improve, jobs, lab, rules, runs, telemetry, work
 from backend.app.services.campaigns import CampaignItem
 from backend.app.services.runs import SyntheticOptions
 from engine import attack
@@ -45,6 +47,10 @@ _SUGGESTION = (
     "id", "run_id", "kind", "expectation_id", "technique", "title", "rationale", "content", "content_kind",
     "event_ids", "alert_ids", "rule_ids", "validation", "status", "created_at", "decided_at", "decided_by",
     "decision_note", "rule_id", "rule_version",
+)  # fmt: skip
+_JOB = (
+    "id", "kind", "label", "subject", "state", "attempts", "done", "total", "result", "error", "created_at", "created_by",
+    "started_at", "finished_at",
 )  # fmt: skip
 ALERT = (
     "id", "data_origin", "timestamp", "ingested_at", "host", "source", "rule_ref", "rule_name", "sigma_id",
@@ -102,9 +108,14 @@ def run_row(run: Run, name: str) -> dict[str, Any]:
     return pick(run, *_RUN) | {"simulation_name": name}
 
 
-def _run_answer(db: Db, run: Run) -> dict[str, Any]:
+def job_row(job: Job | None) -> dict[str, Any] | None:
+    return pick(job, *_JOB) if job else None
+
+
+def _run_answer(db: Db, run: Run, job: Job | None = None) -> dict[str, Any]:
+    """`job` is the background work that will judge the run; until it is done, the verdict is the old one or none."""
     simulation = db.get(Simulation, run.simulation_id)
-    return run_row(run, simulation.name if simulation else run.simulation_id)
+    return run_row(run, simulation.name if simulation else run.simulation_id) | {"job": job_row(job)}
 
 
 @router.get("/runs")
@@ -131,17 +142,16 @@ def list_runs(
 
 
 @router.post("/runs/synthetic", status_code=201)
-def synthetic_run(body: SyntheticRunBody, actor: Analyst, db: Db, settings: Config) -> dict[str, Any]:
-    run = runs.run_synthetic(db, settings, actor, body.simulation_id, body.options, body.seed, host=body.host)
-    return _run_answer(db, run)
+def synthetic_run(body: SyntheticRunBody, actor: Analyst, db: Db) -> dict[str, Any]:
+    run = runs.run_synthetic(db, actor, body.simulation_id, body.options, body.seed, host=body.host)
+    return _run_answer(db, run, work.evaluate_later(db, actor, [run.id], "Judge a synthetic run"))
 
 
 @router.post("/runs/external", status_code=201)
-def external_run(body: ExternalRunBody, actor: Analyst, db: Db, settings: Config) -> dict[str, Any]:
+def external_run(body: ExternalRunBody, actor: Analyst, db: Db) -> dict[str, Any]:
     run = runs.start_external(db, actor, body.simulation_id, body.target_id, body.started_at, body.ended_at)
-    if run.status == "completed":
-        runs.evaluate_run(db, settings, run)
-    return _run_answer(db, run)
+    over = run.status == "completed"
+    return _run_answer(db, run, work.evaluate_later(db, actor, [run.id], "Judge a manual run") if over else None)
 
 
 @router.post("/runs/agent", status_code=201)
@@ -175,7 +185,7 @@ def get_run(run_id: Uuid, _: Viewer, db: Db, settings: Config) -> dict[str, Any]
     steps = db.scalars(select(RunStep).where(RunStep.run_id == run_id).order_by(RunStep.id))
     campaign = db.get(Campaign, run.campaign_id) if run.campaign_id else None
     total = db.scalar(select(func.count()).select_from(RunEvent).where(RunEvent.run_id == run_id))
-    return _run_answer(db, run) | {
+    return _run_answer(db, run, jobs.of_run(db, run.id, run.campaign_id)) | {
         "campaign_name": campaign.name if campaign else None,
         "simulation": {
             "technique": definition.technique,
@@ -200,23 +210,47 @@ def event_row(e: EventRow) -> dict[str, Any]:
     }
 
 
-@router.post("/runs/{run_id}/evaluate")
-def evaluate(run_id: Uuid, actor: Analyst, db: Db, settings: Config) -> dict[str, Any]:
+@router.post("/runs/{run_id}/evaluate", status_code=202)
+def evaluate(run_id: Uuid, actor: Analyst, db: Db) -> dict[str, Any]:
     run = runs.get(db, run_id)
-    before = run.verdict
-    runs.evaluate_run(db, settings, run)
-    audit.record(db, actor, "run.evaluate", "run", run.id, before=before, after=run.verdict)
-    return _run_answer(db, run)
+    if run.status in runs.ACTIVE:
+        raise Conflict("The run is not finished yet")
+    return _run_answer(db, run, work.evaluate_later(db, actor, [run.id], "Judge again", asked=True))
 
 
 @router.post("/runs/{run_id}/finish")
-def finish(run_id: Uuid, actor: Analyst, db: Db, settings: Config) -> dict[str, Any]:
-    return _run_answer(db, runs.finish_external(db, settings, actor, runs.get(db, run_id)))
+def finish(run_id: Uuid, actor: Analyst, db: Db) -> dict[str, Any]:
+    run = runs.finish_external(db, actor, runs.get(db, run_id))
+    return _run_answer(db, run, work.evaluate_later(db, actor, [run.id], "Judge a manual run"))
 
 
 @router.post("/runs/{run_id}/cancel")
 def cancel(run_id: Uuid, actor: Analyst, db: Db, settings: Config) -> dict[str, Any]:
     return _run_answer(db, runs.cancel(db, settings, actor, runs.get(db, run_id)))
+
+
+# --- background jobs ----------------------------------------------------------------------------
+
+
+@router.get("/jobs/{job_id}")
+def get_job(job_id: Uuid, _: Viewer, db: Db) -> dict[str, Any]:
+    """queued, running, done or failed. Ask again until it is one of the last two."""
+    return pick(jobs.get(db, job_id), *_JOB)
+
+
+@router.get("/jobs")
+def list_jobs(
+    _: Viewer,
+    db: Db,
+    state: Literal["", "queued", "running", "done", "failed"] = "",
+    limit: Limit = 50,
+    offset: Offset = 0,
+) -> dict[str, Any]:
+    query = select(Job).order_by(Job.created_at.desc(), Job.id)
+    if state:
+        query = query.where(Job.state == state)
+    rows, total = page(db, query, limit, offset)
+    return {"items": [pick(r[0], *_JOB) for r in rows], "total": total}
 
 
 # --- campaigns ----------------------------------------------------------------------------------
@@ -238,9 +272,14 @@ def list_campaigns(_: Viewer, db: Db, limit: Limit = 50, offset: Offset = 0) -> 
 
 
 @router.post("/campaigns", status_code=201)
-def create_campaign(body: CampaignBody, actor: Analyst, db: Db, settings: Config) -> dict[str, Any]:
-    row = campaigns.create(db, settings, actor, body.name, body.items, description=body.description, seed=body.seed)
-    return pick(row, *_CAMPAIGN)
+def create_campaign(body: CampaignBody, actor: Analyst, db: Db) -> dict[str, Any]:
+    row = campaigns.create(db, actor, body.name, body.items, description=body.description, seed=body.seed)
+    return _started(db, actor, row)
+
+
+def _started(db: Db, actor: Analyst, row: Campaign) -> dict[str, Any]:
+    job = work.campaign_later(db, actor, row, rules.snapshot(db), campaigns.start_time(row))
+    return pick(row, *_CAMPAIGN) | {"job": job_row(job)}
 
 
 @router.get("/campaigns/compare")
@@ -260,6 +299,7 @@ def get_campaign(campaign_id: Uuid, _: Viewer, db: Db) -> dict[str, Any]:
         .where(Run.campaign_id == campaign_id, SuggestionRow.status == "open")
     )
     return pick(row, *_CAMPAIGN, "items") | {
+        "job": job_row(jobs.latest(db, campaign_id)),
         "metrics": campaigns.metrics([v for _, v in pairs]),
         "verdicts": [
             verdict_row(v) | {"host": run.host, "started_at": run.started_at, "options": run.options}
@@ -271,8 +311,8 @@ def get_campaign(campaign_id: Uuid, _: Viewer, db: Db) -> dict[str, Any]:
 
 
 @router.post("/campaigns/{campaign_id}/rerun", status_code=201)
-def rerun(campaign_id: Uuid, body: RerunBody, actor: Analyst, db: Db, settings: Config) -> dict[str, Any]:
-    return pick(campaigns.rerun(db, settings, actor, campaign_id, body.name.strip()), *_CAMPAIGN)
+def rerun(campaign_id: Uuid, body: RerunBody, actor: Analyst, db: Db) -> dict[str, Any]:
+    return _started(db, actor, campaigns.rerun(db, actor, campaign_id, body.name.strip()))
 
 
 # --- verdicts and suggestions -------------------------------------------------------------------

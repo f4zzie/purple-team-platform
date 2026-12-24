@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from backend.app.services import demo, reports
 from engine.simulations import library
 from engine.verdicts import Verdict
-from tests.conftest import ok, refused
+from tests.conftest import finished, judged, ok, refused
 
 
 def enable_shipped_rules(client: TestClient) -> None:
@@ -26,7 +26,14 @@ def campaign(analyst: TestClient) -> dict[str, Any]:
     enable_shipped_rules(analyst)
     body = {"name": "Baseline", "seed": demo.SEED, "items": [i.model_dump() for i in demo.items()]}
     created = ok(analyst.post("/api/v1/campaigns", json=body), 201)
+    assert finished(analyst, created["job"])["result"]["runs"] == len(body["items"])
     return ok(analyst.get(f"/api/v1/campaigns/{created['id']}"))
+
+
+def rerun(client: TestClient, campaign_id: str, name: str = "") -> dict[str, Any]:
+    created = ok(client.post(f"/api/v1/campaigns/{campaign_id}/rerun", json={"name": name}), 201)
+    finished(client, created["job"])
+    return created
 
 
 def test_the_demo_campaign_yields_every_verdict(campaign: dict[str, Any]) -> None:
@@ -90,7 +97,7 @@ def test_the_loop_closes(analyst: TestClient, campaign: dict[str, Any]) -> None:
     assert (revised["active_version"], revised["latest_version"], revised["enabled"]) == (1, 2, True)
 
     # A re-run before anybody activated the drafts must not look better.
-    idle = ok(analyst.post(f"/api/v1/campaigns/{campaign['id']}/rerun", json={"name": "Nothing changed"}), 201)
+    idle = rerun(analyst, campaign["id"], "Nothing changed")
     same = ok(analyst.get("/api/v1/campaigns/compare", params={"before": campaign["id"], "after": idle["id"]}))
     assert same["changes"]["improved"] == same["changes"]["regressed"] == 0
     assert same["same_setup"] is True
@@ -100,7 +107,7 @@ def test_the_loop_closes(analyst: TestClient, campaign: dict[str, Any]) -> None:
     ok(analyst.patch(f"/api/v1/rules/{revised['id']}", json={"active_version": 2}))
 
     # 4. Same simulations, faults and seed; only the rules differ.
-    after = ok(analyst.post(f"/api/v1/campaigns/{campaign['id']}/rerun", json={}), 201)
+    after = rerun(analyst, campaign["id"])
     result = ok(analyst.get("/api/v1/campaigns/compare", params={"before": campaign["id"], "after": after["id"]}))
     improved = {
         i["simulation_id"]: (i["before"]["verdict"], i["after"]["verdict"])
@@ -130,14 +137,14 @@ def test_old_runs_keep_the_rules_of_their_time(analyst: TestClient, campaign: di
     new = suggestion(analyst, run_id, "new_rule")
     rule = ok(analyst.post(f"/api/v1/suggestions/{new['id']}/accept", json={}))["rule"]
     ok(analyst.patch(f"/api/v1/rules/{rule['id']}", json={"enabled": True}))
-    again = ok(analyst.post(f"/api/v1/runs/{run_id}/evaluate"))
+    again = judged(analyst, analyst.post(f"/api/v1/runs/{run_id}/evaluate"), 202)
     assert again["verdict"] == "MISSED_NO_RULE"
     detail = ok(analyst.get(f"/api/v1/runs/{run_id}"))
     assert any("disabled rule" in n for n in detail["verdicts"][0]["notes"])
     kept = next(s for s in detail["suggestions"] if s["id"] == new["id"])
     assert kept["status"] == "accepted", "a decision survives a new evaluation"
     ids = [s["id"] for s in detail["suggestions"]]
-    ok(analyst.post(f"/api/v1/runs/{run_id}/evaluate"))
+    judged(analyst, analyst.post(f"/api/v1/runs/{run_id}/evaluate"), 202)
     assert [s["id"] for s in ok(analyst.get(f"/api/v1/runs/{run_id}"))["suggestions"]] == ids
 
 
@@ -207,7 +214,7 @@ def test_overview_coverage_and_snapshots(analyst: TestClient, campaign: dict[str
     new = suggestion(analyst, run_id, "new_rule")
     rule = ok(analyst.post(f"/api/v1/suggestions/{new['id']}/accept", json={}))["rule"]
     ok(analyst.patch(f"/api/v1/rules/{rule['id']}", json={"enabled": True}))
-    ok(analyst.post("/api/v1/runs/synthetic", json={"simulation_id": "win-rundll32-proxy"}), 201)
+    judged(analyst, analyst.post("/api/v1/runs/synthetic", json={"simulation_id": "win-rundll32-proxy"}))
     after = ok(analyst.post("/api/v1/attack/snapshots", json={"name": "After"}), 201)
     diff = ok(analyst.get("/api/v1/attack/snapshots/compare", params={"before": before["id"], "after": after["id"]}))
     assert {
@@ -224,7 +231,7 @@ def test_overview_coverage_and_snapshots(analyst: TestClient, campaign: dict[str
 
 def test_same_seed_same_verdicts(analyst: TestClient) -> None:
     body = {"simulation_id": "win-user-discovery", "seed": 5, "options": {"noise": 0}}
-    a, b = (ok(analyst.post("/api/v1/runs/synthetic", json=body), 201) for _ in range(2))
+    a, b = (judged(analyst, analyst.post("/api/v1/runs/synthetic", json=body)) for _ in range(2))
     assert a["verdict"] == b["verdict"]
     assert a["marker"] != b["marker"]
     first, second = (ok(analyst.get(f"/api/v1/runs/{r['id']}")) for r in (a, b))
@@ -235,9 +242,9 @@ def test_same_seed_same_verdicts(analyst: TestClient) -> None:
 
 def test_a_broken_feed_is_not_hidden_by_an_earlier_run_with_the_same_seed(analyst: TestClient) -> None:
     body = {"simulation_id": "win-user-discovery", "seed": 5, "options": {"noise": 0}}
-    ok(analyst.post("/api/v1/runs/synthetic", json=body), 201)
+    judged(analyst, analyst.post("/api/v1/runs/synthetic", json=body))
     body["options"] = {"noise": 0, "drop_feeds": ["*"]}
-    broken = ok(analyst.post("/api/v1/runs/synthetic", json=body), 201)
+    broken = judged(analyst, analyst.post("/api/v1/runs/synthetic", json=body))
     # The first run's events lie in the same window of the same host, so the feed itself is not silent.
     assert broken["verdict"] in ("TELEMETRY_MISSING", "TELEMETRY_PARTIAL")
     detail = ok(analyst.get(f"/api/v1/runs/{broken['id']}"))
@@ -293,6 +300,7 @@ def test_hostile_names_stay_text_in_reports(analyst: TestClient) -> None:
     assert ok(analyst.post("/api/v1/simulations", json={"source": "\n".join(lines)}), 201)["id"] == "hostile-name"
     items = [{"simulation_id": "hostile-name", "host": "WIN-X"}]
     created = ok(analyst.post("/api/v1/campaigns", json={"name": name, "items": items}), 201)
+    finished(analyst, created["job"])
     answer = analyst.get(f"/api/v1/reports/campaign/{created['id']}")
     assert "<script" not in answer.text
     assert "<img" not in answer.text

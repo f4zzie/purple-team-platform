@@ -19,8 +19,9 @@ from backend.app.errors import Conflict, Forbidden, Invalid, NotFound
 from backend.app.models import Agent, AgentJob, Authorization, IngestToken, LabTarget, Run, new_id, now
 from backend.app.security import Signer, hash_token, new_token
 from backend.app.services import audit
-from backend.app.services.audit import Actor
-from backend.app.services.runs import definition_of, evaluate_run, get, lab_target, new_run, step
+from backend.app.services.audit import SYSTEM, Actor
+from backend.app.services.runs import ATTEMPTED, definition_of, evaluate_run, get, lab_target, new_run, step
+from backend.app.services.work import evaluate_later
 from engine import attack
 from engine.events import host_key
 
@@ -328,5 +329,8 @@ def report(db: Session, settings: Settings, agent: Agent, job_id: str, result: d
          "ok" if status in ("completed", "dry_run") else "failed")  # fmt: skip
     audit.record(db, Actor(f"agent:{agent.name}"[:100], agent.id), "run.agent_result", "run", run.id, status=status,
                  reason=result.get("reason"))  # fmt: skip
-    evaluate_run(db, settings, run)
+    if status in ATTEMPTED:  # never refused for a full queue: the result exists only once
+        evaluate_later(db, SYSTEM, [run.id], "Judge a run of the lab agent", limited=False)
+    else:
+        evaluate_run(db, settings, run)  # without evidence there is nothing to load or compute
     return run

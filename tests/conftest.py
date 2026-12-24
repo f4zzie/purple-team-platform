@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -145,6 +146,25 @@ def db(app: FastAPI) -> Iterator[Any]:
 def ok(response: Any, status: int = 200) -> Any:
     assert response.status_code == status, f"{response.status_code}: {response.text[:800]}"
     return response.json() if response.content else None
+
+
+def finished(client: Any, job: dict[str, Any] | None, state: str = "done") -> dict[str, Any]:
+    """Wait for a background job, as the interface does, and return it."""
+    assert job is not None, "no job was started"
+    deadline = time.monotonic() + 60
+    while job["state"] in ("queued", "running"):
+        assert time.monotonic() < deadline, f"the job is still {job['state']}"
+        time.sleep(0.02)
+        job = ok(client.get(f"/api/v1/jobs/{job['id']}"))
+    assert job["state"] == state, job["error"]
+    return job
+
+
+def judged(client: Any, response: Any, status: int = 201) -> dict[str, Any]:
+    """The run that this answer is about, once it has been judged."""
+    answer = ok(response, status)
+    finished(client, answer["job"])
+    return ok(client.get(f"/api/v1/runs/{answer['id']}"))  # type: ignore[no-any-return]
 
 
 def refused(response: Any, status: int, code: str) -> dict[str, Any]:

@@ -55,12 +55,12 @@ def seed(db: Session, settings: Settings, actor: Actor) -> Campaign | None:
         rules.update(db, actor, rule_id, enabled=True, active_version=None)
     campaign = campaigns.create(
         db,
-        settings,
         actor,
         NAME,
         items(),
         description="Synthetic data. Several faults are injected on purpose, so that every kind of verdict occurs.",
         seed=SEED,
     )
+    campaigns.run_all(db, settings, actor, campaign)
     coverage.take_snapshot(db, actor, "Demo: before improvements", "synthetic")
     return campaign
