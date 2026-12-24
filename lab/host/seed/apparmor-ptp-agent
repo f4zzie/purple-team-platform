@@ -1,0 +1,11 @@
+# A real control for the lab: the agent may start programs, but not lsblk. "audit" writes the refusal to the audit log.
+abi <abi/4.0>,
+profile ptp-agent /opt/ptp/ptp-agent flags=(attach_disconnected) {
+  capability,
+  network,
+  signal,
+  unix,
+  /** rwlkm,
+  /{,usr/}{,s}bin/** Ux,
+  audit deny /usr/bin/lsblk x,
+}

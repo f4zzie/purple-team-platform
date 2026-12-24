@@ -1,0 +1,8 @@
+#cloud-config
+# Nobody can sign in to this machine: there is no password, no key and no SSH server on a reachable address.
+hostname: ptp-lab-host
+ssh_pwauth: false
+users: []
+package_update: false
+runcmd:
+  - [sh, -c, "mkdir -p /mnt/seed && mount -o ro LABEL=CIDATA /mnt/seed && sh /mnt/seed/install.sh > /dev/console 2>&1"]

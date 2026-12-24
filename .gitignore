@@ -21,3 +21,4 @@ integrations/agent/ptp-agent
 integrations/agent/ptp-agent.exe
 integrations/agent/token
 integrations/agent/state.json
+lab/state/
