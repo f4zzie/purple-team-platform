@@ -1,0 +1,28 @@
+id: linux-cron-persistence
+name: Cron job for persistence
+description: Writes a new file into /etc/cron.d that starts a script every hour.
+technique: T1053.003
+platform: linux
+references: ["https://attack.mitre.org/techniques/T1053/003/"]
+expected_telemetry:
+  - id: cron-file
+    description: A file created in a cron directory
+    category: file_event
+    match:
+      file:
+        TargetFilename|startswith: /etc/cron.d/
+expected_detections:
+  - id: cron-change
+    description: An alert for the new cron file
+    techniques: [T1053.003]
+    severity: medium
+synthetic:
+  steps:
+    - event: process
+      ref: tee
+      image: /usr/bin/tee
+      command_line: tee /etc/cron.d/ptp-test
+    - event: file
+      process: tee
+      offset: 0.2
+      data: {TargetFilename: /etc/cron.d/ptp-test}

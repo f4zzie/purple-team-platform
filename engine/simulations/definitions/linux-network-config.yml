@@ -1,0 +1,25 @@
+id: linux-network-config
+name: Network configuration discovery on Linux
+description: Lists interfaces and addresses with ip. Harmless; also available as a lab agent test.
+technique: T1016
+platform: linux
+references: ["https://attack.mitre.org/techniques/T1016/"]
+expected_telemetry:
+  - id: ip-start
+    description: Process creation of ip
+    category: process_creation
+    match:
+      program:
+        Image|endswith: /ip
+expected_detections:
+  - id: network-discovery
+    description: An alert for the discovery command
+    techniques: [T1016]
+    severity: informational
+    max_latency_seconds: 600
+synthetic:
+  steps:
+    - event: process
+      image: /usr/sbin/ip
+      command_line: ip addr show
+lab_agent: {test_id: linux-ip-addr, sha256: 35189d67fe018497d57e41f3ab72e5745b29c094178db39df4ac0e62c5e7ff36}

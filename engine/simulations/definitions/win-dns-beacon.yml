@@ -1,0 +1,34 @@
+id: win-dns-beacon
+name: Beaconing over DNS
+description: A process resolves a long series of random names below one domain, the pattern of a DNS command channel.
+technique: T1071.004
+related_techniques: [T1071, T1568, T1048.003]
+platform: windows
+references: ["https://attack.mitre.org/techniques/T1071/004/"]
+expected_telemetry:
+  - id: dns-series
+    description: At least 15 lookups below the test domain
+    category: dns_query
+    min_count: 15
+    match:
+      lookup:
+        QueryName|endswith: .c2-test.example
+expected_detections:
+  - id: dns-channel
+    description: An alert for the suspicious lookups
+    techniques: [T1071.004]
+    severity: high
+    max_latency_seconds: 900
+synthetic:
+  steps:
+    - event: process
+      ref: client
+      image: C:\Users\Public\updater.exe
+      original_file_name: updater.exe
+      command_line: C:\Users\Public\updater.exe
+    - event: dns
+      process: client
+      offset: 0.5
+      repeat: 20
+      interval: 2
+      data: {QueryName: '{hex}.c2-test.example'}

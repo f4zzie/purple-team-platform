@@ -1,0 +1,35 @@
+# Limitations
+
+## Not tested live
+- **Wazuh**: the client was tested against a local TLS server that imitates the indexer and the manager, never against a real Wazuh.
+- **Windows**: no Windows host was available. The Windows agent compiles; its process isolation was not run. Windows and Sysmon parsing was tested with the events that SigmaHQ publishes.
+- **Agent execution**: only with the harmless `echo` test on Linux. The other definitions were checked, not run.
+- **macOS**, reverse proxies and browsers other than Chromium were not tested.
+
+## Sigma
+- No `expand`, no look-around or back-references, no aggregations, no correlation rules. Such rules are refused at import.
+- Field mappings cover the categories used by the shipped rules and common Sysmon, Security, Linux and Wazuh fields. A rule for a source the platform does not know can be imported, but will show "reads a source this run lacks".
+- A rule that matches here can still behave differently in a SIEM with another field mapping.
+
+## Verdicts
+- "Alert not raised" and "telemetry missing" are only as good as the import. If the SIEM's archive is not imported, a rule's silence looks like a gap.
+- The Wazuh lookup compares the agent name or the computer name with the run's host exactly.
+- Without a marker in the command line, attribution rests on host and time, and other activity on the host can be mistaken for the test. The run then carries the flag "weak correlation".
+- Synthetic runs on one host in the same seconds share their window, as on a real host. A dropped source can then appear as "partial", because another run delivered it. A campaign spaces its runs apart.
+- An event that is already stored as synthetic is not stored again as lab data, and the other way round.
+- More than `PTP_EVENT_LOAD_LIMIT` events in a window are an error, not a partial judgement.
+
+## Synthetic data
+- Generated events imitate the fields that Sysmon, Windows and auditd write. They show how the evaluation works, not how a SIEM behaves.
+- The benign baseline is generated and small, about 200 comparable events per platform. "No hits in the baseline" does not predict the false-positive rate of an environment.
+
+## Suggestions
+- Drafts follow fixed patterns for processes, files, registry, network, DNS and services. They need review; some behaviours get only advice.
+- Nothing is deployed to a SIEM.
+
+## Operation
+- One process, evaluation inside the request. Meant for one team, not for continuous ingestion of a whole network.
+- No deletion or retention of events in the interface, no single sign-on, no second factor, no notifications.
+- Behind a proxy every client has the proxy's address, so sign-in limits per address apply to all together.
+- An authorisation that is revoked does not stop a job the agent has already fetched; such a job expires after 15 minutes.
+- The interface is in English only; times are shown in UTC.

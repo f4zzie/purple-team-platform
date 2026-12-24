@@ -1,0 +1,41 @@
+id: win-clear-event-log
+name: Security event log cleared
+description: Clears the Security log with wevtutil to remove traces.
+technique: T1685.005
+platform: windows
+references: ["https://attack.mitre.org/techniques/T1685/005/"]
+expected_telemetry:
+  - id: wevtutil-start
+    description: wevtutil.exe called with cl or clear-log
+    category: process_creation
+    match:
+      program:
+        OriginalFileName: wevtutil.exe
+      arguments:
+        CommandLine|contains: [' cl ', ' clear-log ']
+  - id: log-cleared
+    description: Security event 1102, the audit log was cleared
+    service: security
+    process_bound: false
+    match:
+      cleared:
+        EventID: 1102
+expected_detections:
+  - id: log-clearing
+    description: An alert for the cleared log
+    techniques: [T1685.005]
+    severity: high
+synthetic:
+  integrity: High
+  steps:
+    - event: process
+      image: C:\Windows\System32\wevtutil.exe
+      original_file_name: wevtutil.exe
+      command_line: wevtutil cl Security
+      renamable: true
+    - event: windows_event
+      channel: Security
+      provider: Microsoft-Windows-Eventlog
+      event_id: 1102
+      offset: 0.4
+      data: {SubjectUserName: jdoe, SubjectDomainName: LAB}

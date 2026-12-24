@@ -1,0 +1,16 @@
+{% extends "base.html.j2" %}
+{% import "macros.html.j2" as m %}
+{% block content %}
+<p class="meta">{{ campaign.runs }} runs, started {{ campaign.created_at|time }} by {{ campaign.created_by }}. Seed {{ campaign.seed }}.</p>
+{% if campaign.description %}<p>{{ campaign.description }}</p>{% endif %}
+{{ m.figures(metrics) }}
+<h2>Verdicts</h2>
+<table><tr><th>Verdict</th><th class="num">Expectations</th></tr>
+{% for name, count in metrics.verdicts.items() %}<tr><td>{{ m.verdict(name) }}</td><td class="num">{{ count }}</td></tr>
+{% endfor %}</table>
+<h2>Results</h2>
+<div class="scroll"><table><tr><th>Technique</th><th>Simulation</th><th>Verdict</th><th>Why</th><th class="num">Latency</th></tr>
+{% for v in verdicts %}<tr><td>{{ v.technique }}<br>{{ v.technique_name }}</td><td>{{ v.simulation }}<br>{{ v.host }}</td><td>{{ m.verdict(v.verdict) }}</td><td>{{ v.summary }}</td><td class="num">{{ v.latency_seconds|seconds }}</td></tr>
+{% endfor %}</table></div>
+{{ m.suggestions(suggestions) }}
+{% endblock %}

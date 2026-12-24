@@ -1,0 +1,14 @@
+{
+  "id": "linux-ip-addr",
+  "name": "List interfaces and addresses",
+  "technique": "T1016",
+  "platform": "linux",
+  "kind": "discovery",
+  "command": [
+    "/usr/sbin/ip",
+    "addr",
+    "show"
+  ],
+  "cleanup": [],
+  "timeout_seconds": 30
+}

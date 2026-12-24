@@ -1,0 +1,54 @@
+{% extends "base.html.j2" %}
+{% import "macros.html.j2" as m %}
+{% block content %}
+<dl>
+<dt>Technique</dt><dd>{{ simulation.technique }} {{ simulation.technique_name }}</dd>
+<dt>Host</dt><dd>{{ run.host }}</dd>
+<dt>Window</dt><dd>{{ run.started_at|time }} to {{ run.ended_at|time }}</dd>
+<dt>Mode, status</dt><dd>{{ run.mode }}, {{ run.status }}{% if run.status_reason %}. {{ run.status_reason }}{% endif %}</dd>
+<dt>Marker</dt><dd><code>{{ run.marker }}</code></dd>
+{% if run.clock_skew_seconds %}<dt>Clock skew</dt><dd>{{ run.clock_skew_seconds }} s</dd>{% endif %}
+<dt>Started by</dt><dd>{{ run.created_by }}</dd>
+</dl>
+<p>{{ simulation.description }}</p>
+<h2>Verdicts</h2>
+{% for v in verdicts %}
+<div class="card">
+<h3>{{ m.verdict(v.verdict) }} &nbsp;{{ v.description }}</h3>
+<p>{{ v.summary }}</p>
+<p class="meta">Latency {{ v.latency_seconds|seconds }}, limit {{ v.max_latency_seconds }} s. Alert quality {{ v.quality_score if v.quality_score is not none else "-" }}.{% if v.flags %} Flags: {{ v.flags|join(", ") }}.{% endif %}</p>
+{% if v.telemetry %}
+<div class="scroll"><table><tr><th>Expected telemetry</th><th>Feed</th><th>Result</th><th class="num">Found / needed</th><th>Linked by</th></tr>
+{% for t in v.telemetry %}<tr><td>{{ t.description }}</td><td>{{ t.feed }}</td><td>{{ t.status|replace("_", " ") }}</td><td class="num">{{ t.found }} / {{ t.needed }}</td><td>{{ (t.method or "-")|replace("_", " ") }}{% if t.confidence %} ({{ t.confidence }}){% endif %}</td></tr>
+{% endfor %}</table></div>
+{% endif %}
+{% if v.rules %}
+<h3>Rules considered</h3>
+<div class="scroll"><table><tr><th>Rule</th><th>Enabled</th><th>Replay on stored events</th></tr>
+{% for r in v.rules %}<tr><td>{{ r.title }} (version {{ r.version }})<br><code>{{ r.rule_id }}</code></td><td>{{ "yes" if r.enabled else "no" }}</td><td>{{ r.outcome|replace("_", " ") }}</td></tr>
+{% endfor %}</table></div>
+{% endif %}
+{% for note in v.notes %}<p>{{ note }}</p>{% endfor %}
+</div>
+{% endfor %}
+{% if findings.get("duplicates") or findings.get("incorrect") %}
+<h2>Alert findings</h2>
+<ul>
+{% for d in findings.duplicates %}<li>{{ d.rule_name }}: {{ d.duplicate_ids|length }} duplicate alert(s) for the same entity.</li>{% endfor %}
+{% for i in findings.incorrect %}<li>{{ i.rule_name }}: {{ i.detail }}</li>{% endfor %}
+</ul>
+{% endif %}
+<h2>Alerts</h2>
+{% if alerts %}
+<div class="scroll"><table><tr><th>Time</th><th>Rule</th><th>Severity</th><th>Techniques</th><th>Role</th></tr>
+{% for a in alerts %}<tr><td>{{ a.timestamp|time }}</td><td>{{ a.rule_name }}</td><td>{{ a.severity }}</td><td>{{ a.techniques|join(", ") }}</td><td>{{ a.role }}</td></tr>
+{% endfor %}</table></div>
+{% else %}<p>No alert was linked to this run.</p>{% endif %}
+<h2>Evidence events</h2>
+{% if events %}
+<div class="scroll"><table><tr><th>Time</th><th>Source</th><th>Event</th><th>Linked by</th></tr>
+{% for e in events %}<tr><td>{{ e.timestamp|time }}</td><td>{{ e.source }}</td><td><code>{{ e.summary }}</code></td><td>{{ e.method|replace("_", " ") }} ({{ e.confidence }})</td></tr>
+{% endfor %}</table></div>
+{% else %}<p>No event satisfied an expectation of this run.</p>{% endif %}
+{{ m.suggestions(suggestions) }}
+{% endblock %}

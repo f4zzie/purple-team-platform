@@ -1,0 +1,34 @@
+id: linux-ssh-authorized-key
+name: SSH key added for persistence
+description: Appends a public key to root's authorized_keys file.
+technique: T1098.004
+platform: linux
+references: ["https://attack.mitre.org/techniques/T1098/004/"]
+expected_telemetry:
+  - id: key-file
+    description: A write to an authorized_keys file
+    category: file_event
+    match:
+      file:
+        TargetFilename|endswith: /.ssh/authorized_keys
+  - id: tee-start
+    description: The process that appended the key
+    category: process_creation
+    match:
+      program:
+        CommandLine|contains: authorized_keys
+expected_detections:
+  - id: key-added
+    description: An alert for the changed authorized_keys file
+    techniques: [T1098.004]
+    severity: medium
+synthetic:
+  steps:
+    - event: process
+      ref: tee
+      image: /usr/bin/tee
+      command_line: tee -a /root/.ssh/authorized_keys
+    - event: file
+      process: tee
+      offset: 0.2
+      data: {TargetFilename: /root/.ssh/authorized_keys}

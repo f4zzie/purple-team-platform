@@ -1,0 +1,378 @@
+"""The life of a run: start, collect, evaluate, suggest."""
+
+from __future__ import annotations
+
+import secrets
+from collections.abc import Sequence
+from datetime import datetime, timedelta
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
+
+from backend.app.config import Settings
+from backend.app.errors import AppError, Conflict, Invalid, NotFound
+from backend.app.models import (
+    AgentJob,
+    LabTarget,
+    Run,
+    RunAlert,
+    RunEvent,
+    RunStep,
+    SimulationVersion,
+    SuggestionRow,
+    VerdictRow,
+    now,
+)
+from backend.app.services import audit, catalog, rules, telemetry
+from backend.app.services.audit import SYSTEM, Actor
+from engine.correlation import RunWindow
+from engine.events import host_key
+from engine.normalize import ParseResult
+from engine.scenarios import generator
+from engine.scenarios.generator import FailureModes
+from engine.simulations.model import SimulationDefinition
+from engine.suggestions import suggest
+from engine.verdicts import RunEvaluation, RunFacts, evaluate
+
+ACTIVE = ("queued", "sent", "running")
+# The run took place and can be judged. `failed` and `timeout` mean the test did not do its work.
+EXECUTED = ("completed",)
+
+
+class SyntheticOptions(BaseModel):
+    """Deliberate faults of the synthetic pipeline; mirrors engine.scenarios.generator.FailureModes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    drop_feeds: list[str] = Field(default_factory=list, max_length=20)
+    rename_binary: bool = False
+    alert_delay_seconds: float = Field(default=0, ge=0, le=86_400)
+    duplicate_alerts: int = Field(default=0, ge=0, le=20)
+    suppress_alerts: bool = False
+    stray_alert: bool = False
+    noise: int = Field(default=12, ge=0, le=500)
+    clock_skew_seconds: float = Field(default=0, ge=-86_400, le=86_400)
+    fail_execution: bool = False
+
+    def modes(self) -> FailureModes:
+        return FailureModes(**{**self.model_dump(), "drop_feeds": tuple(self.drop_feeds)})
+
+
+def new_marker() -> str:
+    return f"ptp-{secrets.token_hex(6)}"
+
+
+def get(db: Session, run_id: str) -> Run:
+    run = db.get(Run, run_id)
+    if run is None:
+        raise NotFound("No such run")
+    return run
+
+
+def definition_of(db: Session, run: Run) -> SimulationDefinition:
+    version = db.get(SimulationVersion, run.simulation_version_id)
+    if version is None:
+        raise NotFound("The run's simulation version is gone")
+    return catalog.parse(version.source)
+
+
+def step(db: Session, run: Run, name: str, detail: str = "", status: str = "ok") -> None:
+    db.add(RunStep(run_id=run.id, name=name, detail=detail[:4000], status=status))
+
+
+def new_run(db: Session, actor: Actor, sim_id: str, **values: Any) -> tuple[Run, SimulationDefinition]:
+    simulation = catalog.get(db, sim_id)
+    if simulation.archived:
+        raise Conflict("The simulation is archived")
+    version = catalog.current_version(db, simulation)
+    run = Run(
+        simulation_id=simulation.id,
+        simulation_version_id=version.id,
+        marker=new_marker(),
+        enabled_rules=rules.snapshot(db),
+        created_by=actor.name,
+        **values,
+    )
+    db.add(run)
+    db.flush()
+    return run, catalog.parse(version.source)
+
+
+# --- synthetic ----------------------------------------------------------------------------------
+
+
+def run_synthetic(
+    db: Session,
+    settings: Settings,
+    actor: Actor,
+    sim_id: str,
+    options: SyntheticOptions,
+    seed: int,
+    *,
+    host: str = "",
+    started_at: datetime | None = None,
+    campaign_id: str | None = None,
+) -> Run:
+    """Generate telemetry, let the synthetic SIEM raise alerts from the enabled rules, and evaluate."""
+    started = started_at or now() - timedelta(minutes=10)
+    run, definition = new_run(
+        db,
+        actor,
+        sim_id,
+        mode="synthetic",
+        data_origin="synthetic",
+        status="running",
+        host="pending",
+        options=options.model_dump() | {"seed": seed},
+        started_at=started,
+        campaign_id=campaign_id,
+        clock_skew_seconds=options.clock_skew_seconds or None,
+    )
+    if definition.synthetic is None:
+        raise Invalid("This simulation has no synthetic steps; run it on a lab host")
+    run.host = host or generator.DEFAULT_HOST[definition.platform]
+    entries, _ = rules.entries(db, run.enabled_rules)
+    made = generator.run(
+        definition,
+        host=run.host,
+        marker=run.marker,
+        started_at=started,
+        seed=seed,
+        modes=options.modes(),
+        enabled_rules=[e.rule for e in entries if e.enabled],
+    )
+    run.ended_at = made.ended_at
+    if made.failure:
+        run.status, run.status_reason = "failed", made.failure
+        step(db, run, "generate", made.failure, "failed")
+    else:
+        run.status = "completed"
+        parsed = ParseResult(events=made.events, alerts=made.alerts, records=len(made.events) + len(made.alerts))
+        telemetry.store(db, actor, parsed, origin="synthetic", channel="synthetic", parser="synthetic", label=sim_id)
+        step(db, run, "generate", f"{len(made.events)} synthetic events, {len(made.alerts)} synthetic alerts")
+    evaluate_run(db, settings, run)
+    audit.record(db, actor, "run.synthetic", "run", run.id, simulation=sim_id, verdict=run.verdict)
+    return run
+
+
+# --- carried out by a person --------------------------------------------------------------------
+
+
+def lab_target(db: Session, target_id: str, platform: str) -> LabTarget:
+    target = db.get(LabTarget, target_id)
+    if target is None or not target.active:
+        raise NotFound("No such active lab target")
+    if target.platform != platform:
+        raise Invalid(f"The simulation is for {platform}, the target runs {target.platform}")
+    return target
+
+
+def start_external(
+    db: Session,
+    actor: Actor,
+    sim_id: str,
+    target_id: str,
+    started_at: datetime | None,
+    ended_at: datetime | None,
+    campaign_id: str | None = None,
+) -> Run:
+    """A person performs the behaviour; the platform only records window and marker."""
+    moment = now()
+    start = started_at or moment
+    if start > moment + timedelta(minutes=1) or (ended_at and not start <= ended_at <= moment + timedelta(minutes=1)):
+        raise Invalid("The time window must lie in the past and end after it starts")
+    if (ended_at or moment) - start > timedelta(hours=24):
+        raise Invalid("A run window may last at most 24 hours")
+    run, definition = new_run(
+        db,
+        actor,
+        sim_id,
+        mode="external",
+        data_origin="lab",
+        status="completed" if ended_at else "running",
+        host="pending",
+        started_at=start,
+        ended_at=ended_at,
+        campaign_id=campaign_id,
+    )
+    run.host = lab_target(db, target_id, definition.platform).hostname
+    step(db, run, "start", f"Performed by hand on {run.host}; put {run.marker} into the command line if you can")
+    audit.record(db, actor, "run.external_start", "run", run.id, simulation=sim_id, host=run.host)
+    return run
+
+
+def finish_external(db: Session, settings: Settings, actor: Actor, run: Run) -> Run:
+    if run.mode != "external" or run.status != "running":
+        raise Conflict("Only a running manual run can be finished")
+    run.ended_at, run.status = now(), "completed"
+    if run.started_at and run.ended_at - run.started_at > timedelta(hours=24):
+        raise Invalid("The run has been open for more than 24 hours; cancel it and record the exact window instead")
+    step(db, run, "finish", "Window closed")
+    audit.record(db, actor, "run.external_finish", "run", run.id)
+    evaluate_run(db, settings, run)
+    return run
+
+
+def cancel(db: Session, settings: Settings, actor: Actor, run: Run) -> Run:
+    if run.status not in ACTIVE:
+        raise Conflict("The run is already over")
+    job = db.scalar(select(AgentJob).where(AgentJob.run_id == run.id))
+    if job is not None:
+        if job.status != "queued":
+            raise Conflict("The agent already has the job; wait for its result or for the expiry")
+        job.status = "expired"
+    run.status, run.status_reason, run.ended_at = "cancelled", f"Cancelled by {actor.name}.", now()
+    step(db, run, "cancel", run.status_reason, "failed")
+    audit.record(db, actor, "run.cancel", "run", run.id)
+    evaluate_run(db, settings, run)
+    return run
+
+
+# --- evaluation ---------------------------------------------------------------------------------
+
+
+def evaluate_run(db: Session, settings: Settings, run: Run) -> RunEvaluation:
+    """Judge the run again from the stored evidence. Rules count as they were when the run started."""
+    if run.status in ACTIVE:
+        raise Conflict("The run is not finished yet")
+    definition = definition_of(db, run)
+    moment = now()
+    if run.started_at is None or run.ended_at is None:
+        run.started_at = run.started_at or run.created_at
+        run.ended_at = run.ended_at or run.started_at
+    window = RunWindow(run.host, run.started_at, run.ended_at, run.marker, run.agent_pid, run.clock_skew_seconds)
+    executed = run.status in EXECUTED
+    facts = RunFacts(
+        window,
+        executed,
+        run.status,
+        run.status_reason,
+        observed_until=moment if run.data_origin == "lab" else None,
+    )
+    entries, texts = rules.entries(db, run.enabled_rules)
+    events, alerts = telemetry.for_run(db, settings, run) if executed else ([], [])
+    if executed:
+        facts.last_seen = telemetry.last_seen(db, run, ((t.category, t.service) for t in definition.expected_telemetry))
+    result = evaluate(definition, facts, events, alerts, entries)
+    _save(db, run, definition, result)
+    _save_suggestions(db, run, suggest(definition, result, events, entries, texts, moment.date()))
+    run.verdict, run.evaluated_at = result.headline.value, moment
+    step(db, run, "evaluate", f"{run.verdict}: {len(events)} events and {len(alerts)} alerts considered")
+    db.flush()
+    return result
+
+
+def _save(db: Session, run: Run, definition: SimulationDefinition, result: RunEvaluation) -> None:
+    db.execute(delete(VerdictRow).where(VerdictRow.run_id == run.id))
+    db.execute(delete(RunEvent).where(RunEvent.run_id == run.id))
+    db.execute(delete(RunAlert).where(RunAlert.run_id == run.id))
+    for v in result.verdicts:
+        detail = {
+            "chain": v.chain,
+            "telemetry": [t.to_dict() for t in v.telemetry],
+            "rules": [r.to_dict() for r in v.rules],
+            "event_ids": v.event_ids[:200],
+            "alert_ids": v.alert_ids[:200],
+            "notes": v.notes,
+            "quality": v.quality,
+        }
+        db.add(
+            VerdictRow(
+                run_id=run.id,
+                simulation_id=run.simulation_id,
+                technique=definition.technique,
+                expectation_id=v.expectation_id,
+                description=v.description,
+                verdict=v.verdict.value,
+                reason=v.reason,
+                summary=telemetry.storable(v.summary),
+                latency_seconds=v.latency_seconds,
+                max_latency_seconds=v.max_latency_seconds,
+                quality_score=v.quality["score"] if v.quality else None,
+                flags=v.flags,
+                detail=telemetry.storable(detail),
+            )
+        )
+    db.add_all(
+        RunEvent(run_id=run.id, event_id=i, method=a.method, confidence=a.confidence, outside_window=a.outside_window)
+        for i, a in result.correlation.events.items()
+    )
+    roles = {i: "evidence" for v in result.verdicts for i in v.alert_ids}
+    for group in result.duplicates:
+        roles.setdefault(group["first_alert_id"], "related")
+        roles.update(dict.fromkeys(group["duplicate_ids"], "duplicate"))
+    roles.update({i["alert_id"]: "incorrect" for i in result.incorrect})
+    db.add_all(RunAlert(run_id=run.id, alert_id=i, role=role) for i, role in roles.items())
+    run.findings = {"duplicates": result.duplicates, "incorrect": result.incorrect}
+    db.flush()
+
+
+def _save_suggestions(db: Session, run: Run, found: Sequence[Any]) -> None:
+    """Decided suggestions stay; open ones that no longer apply disappear."""
+    existing = {s.key: s for s in db.scalars(select(SuggestionRow).where(SuggestionRow.run_id == run.id))}
+    keys = set()
+    for position, item in enumerate(found):
+        if item.key in keys:
+            continue
+        keys.add(item.key)
+        row = existing.get(item.key)
+        if row is None:
+            row = SuggestionRow(run_id=run.id, key=item.key)
+            db.add(row)
+        elif row.status != "open":
+            continue
+        row.position, row.kind, row.expectation_id = position, item.kind, item.expectation_id
+        row.technique, row.title, row.rationale = item.technique, item.title[:300], telemetry.storable(item.rationale)
+        row.content, row.content_kind = telemetry.storable(item.content), item.content_kind
+        row.event_ids, row.alert_ids, row.rule_ids = item.event_ids[:100], item.alert_ids[:100], item.rule_ids
+        row.validation = telemetry.storable(item.validation.to_dict())
+    for key, row in existing.items():
+        if key not in keys and row.status == "open":
+            db.delete(row)
+    db.flush()
+
+
+def after_ingest(db: Session, settings: Settings, parsed: ParseResult) -> list[dict[str, Any]]:
+    """New lab telemetry can change the verdict of runs on the same host, so judge those again."""
+    times = [e.timestamp for e in parsed.events] + [a.timestamp for a in parsed.alerts]
+    hosts = {host_key(e.host) for e in parsed.events} | {host_key(a.host) for a in parsed.alerts}
+    if not times:
+        return []
+    query = (
+        select(Run)
+        .where(
+            Run.data_origin == "lab",
+            Run.status == "completed",
+            Run.started_at <= max(times) + telemetry.MARGIN,
+            Run.ended_at >= min(times) - telemetry.LATE_ALERTS,
+        )
+        .order_by(Run.started_at.desc())
+        .limit(500)
+    )
+    out: list[dict[str, Any]] = []
+    for run in [r for r in db.scalars(query) if host_key(r.host) in hosts][:50]:
+        before = run.verdict
+        try:
+            evaluate_run(db, settings, run)
+            out.append({"run_id": run.id, "before": before, "after": run.verdict, "error": None})
+        except AppError as exc:
+            out.append({"run_id": run.id, "before": before, "after": run.verdict, "error": exc.message})
+    return out
+
+
+def expire_jobs(db: Session, settings: Settings) -> None:
+    """Jobs nobody answered in time. Called whenever runs or jobs are looked at; there is no background task."""
+    query = select(AgentJob).where(AgentJob.status.in_(("queued", "sent")), AgentJob.expires_at <= now())
+    for job in db.scalars(query):
+        run = get(db, job.run_id)
+        reason = (
+            "The agent never fetched the job."
+            if job.status == "queued"
+            else "The agent fetched the job but sent no result."
+        )
+        job.status, run.status, run.status_reason, run.ended_at = "expired", "expired", reason, job.expires_at
+        step(db, run, "expire", reason, "failed")
+        evaluate_run(db, settings, run)
+        audit.record(db, SYSTEM, "run.expire", "run", run.id, reason=reason)

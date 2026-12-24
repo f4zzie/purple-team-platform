@@ -1,0 +1,13 @@
+{
+  "id": "linux-uname",
+  "name": "Print kernel and architecture",
+  "technique": "T1082",
+  "platform": "linux",
+  "kind": "discovery",
+  "command": [
+    "/usr/bin/uname",
+    "-a"
+  ],
+  "cleanup": [],
+  "timeout_seconds": 30
+}

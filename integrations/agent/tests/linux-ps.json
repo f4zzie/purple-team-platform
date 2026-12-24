@@ -1,0 +1,13 @@
+{
+  "id": "linux-ps",
+  "name": "List running processes",
+  "technique": "T1057",
+  "platform": "linux",
+  "kind": "discovery",
+  "command": [
+    "/usr/bin/ps",
+    "aux"
+  ],
+  "cleanup": [],
+  "timeout_seconds": 30
+}

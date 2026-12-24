@@ -1,0 +1,40 @@
+# The application with PostgreSQL. Both ports are open on this machine only.
+# Needs .env with PTP_SECRET_KEY and PTP_POSTGRES_PASSWORD; see docs/INSTALLATION.md.
+name: purple-team-platform
+
+services:
+  db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: ptp
+      POSTGRES_DB: ptp
+      POSTGRES_PASSWORD: ${PTP_POSTGRES_PASSWORD:?set PTP_POSTGRES_PASSWORD in .env}
+    ports: ["127.0.0.1:5441:5432"]
+    volumes: ["db:/var/lib/postgresql"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "ptp", "-d", "ptp"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  app:
+    build: .
+    env_file: .env
+    environment:
+      PTP_SECRET_KEY: ${PTP_SECRET_KEY:?set PTP_SECRET_KEY in .env}
+      PTP_DATABASE_URL: postgresql://ptp:${PTP_POSTGRES_PASSWORD}@db:5432/ptp
+      # Inside the container only; the port below is published on 127.0.0.1.
+      PTP_HOST: 0.0.0.0
+      PTP_PORT: "8101"
+    ports: ["127.0.0.1:8101:8101"]
+    depends_on:
+      db: { condition: service_healthy }
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+volumes:
+  db:

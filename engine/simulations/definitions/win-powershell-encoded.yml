@@ -1,0 +1,41 @@
+id: win-powershell-encoded
+name: Encoded PowerShell command
+description: Runs PowerShell with a Base64-encoded command line, the usual way to hide a script from a quick look at the process list. The encoded text only prints the date.
+technique: T1059.001
+related_techniques: [T1027.010]
+platform: windows
+references: ["https://attack.mitre.org/techniques/T1059/001/"]
+expected_telemetry:
+  - id: powershell-start
+    description: Process creation of PowerShell with an encoded command
+    category: process_creation
+    match:
+      program:
+        OriginalFileName: PowerShell.EXE
+      arguments:
+        CommandLine|contains: ' -enc'
+  - id: script-block
+    description: Script block logging of the decoded script
+    category: ps_script
+    required: false
+    match:
+      script:
+        ScriptBlockText|contains: Get-Date
+expected_detections:
+  - id: encoded-command
+    description: An alert for the encoded PowerShell command line
+    techniques: [T1059.001]
+    severity: medium
+    max_latency_seconds: 300
+synthetic:
+  steps:
+    - event: process
+      ref: ps
+      image: C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe
+      original_file_name: PowerShell.EXE
+      command_line: powershell.exe -NoProfile -EncodedCommand RwBlAHQALQBEAGEAdABlACAALQBGAG8AcgBtAGEAdAAgAG8A
+      renamable: true
+    - event: powershell_script
+      process: ps
+      offset: 0.6
+      data: {ScriptBlockText: Get-Date -Format o}

@@ -1,0 +1,27 @@
+id: win-rundll32-proxy
+name: Code execution through rundll32
+description: Starts a DLL export from a user-writable directory through the signed rundll32.exe.
+technique: T1218.011
+platform: windows
+references: ["https://attack.mitre.org/techniques/T1218/011/"]
+expected_telemetry:
+  - id: rundll32-start
+    description: rundll32.exe loads a DLL from a public directory
+    category: process_creation
+    match:
+      program:
+        OriginalFileName: RUNDLL32.EXE
+      arguments:
+        CommandLine|contains: \Users\Public\
+expected_detections:
+  - id: rundll32-abuse
+    description: An alert for the unusual rundll32 command line
+    techniques: [T1218.011]
+    severity: medium
+synthetic:
+  steps:
+    - event: process
+      image: C:\Windows\System32\rundll32.exe
+      original_file_name: RUNDLL32.EXE
+      command_line: rundll32.exe C:\Users\Public\ptptest.dll,Start
+      renamable: true

@@ -1,0 +1,40 @@
+id: win-system-discovery
+name: System information discovery
+description: Collects operating system and hardware details with built-in tools. Harmless, and the usual first step after a compromise.
+technique: T1082
+related_techniques: [T1033]
+platform: windows
+references: ["https://attack.mitre.org/techniques/T1082/"]
+expected_telemetry:
+  - id: systeminfo-start
+    description: Process creation of systeminfo.exe
+    category: process_creation
+    match:
+      program:
+        OriginalFileName: sysinfo.exe
+  - id: hostname-start
+    description: Process creation of hostname.exe
+    category: process_creation
+    required: false
+    match:
+      program:
+        OriginalFileName: hostname.exe
+expected_detections:
+  - id: system-discovery
+    description: An alert for the discovery commands
+    techniques: [T1082]
+    severity: low
+    max_latency_seconds: 600
+synthetic:
+  steps:
+    - event: process
+      image: C:\Windows\System32\systeminfo.exe
+      original_file_name: sysinfo.exe
+      command_line: systeminfo
+      renamable: true
+    - event: process
+      image: C:\Windows\System32\HOSTNAME.EXE
+      original_file_name: hostname.exe
+      command_line: hostname
+      offset: 1.2
+lab_agent: {test_id: windows-systeminfo, sha256: 6950b92c59b3e863fc99f57848c8da771ddd17f923885a6fa8a642ffd9db3ab5}

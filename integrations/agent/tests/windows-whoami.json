@@ -1,0 +1,13 @@
+{
+  "id": "windows-whoami",
+  "name": "Print user, groups and privileges",
+  "technique": "T1033",
+  "platform": "windows",
+  "kind": "discovery",
+  "command": [
+    "C:\\Windows\\System32\\whoami.exe",
+    "/all"
+  ],
+  "cleanup": [],
+  "timeout_seconds": 30
+}
