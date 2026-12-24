@@ -6,7 +6,7 @@ import { plural, seconds, words } from "../format";
 import { useAction, useApi, useApp, useRole, useTitle } from "../hooks";
 import type { Failure, Ingested, RuleFinding, RunAlert, RunDetail, TelemetryCheck, VerdictDetail } from "../types";
 import { Button, Dialog, Empty, ErrorBox, Facts, Load, OriginTag, PageHead, Panel, Table, Technique, Time } from "../ui";
-import { Chain, VerdictIcon, VERDICTS } from "../verdict";
+import { Chain, EXECUTION, VerdictIcon, VERDICTS } from "../verdict";
 import { describeFaults, EventDialog, ExplanationTree, RunState, SimulationLink } from "./shared";
 import { SuggestionCard } from "./Suggestions";
 
@@ -52,7 +52,7 @@ function Content({ r, reload }: { r: RunDetail; reload: () => void }) {
         {analyst && r.mode === "external" && r.status === "running" && <Button look="primary" busy={act.busy} onClick={() => void act.run("finish", "Window closed and judged")}>Finish run</Button>}
         {analyst && (r.status === "running" || r.status === "queued") && <Button busy={act.busy} onClick={() => void act.run("cancel", "Cancelled")}>Cancel run</Button>}
         {analyst && !waiting && <Button busy={act.busy} onClick={() => void act.run("evaluate", "Judged again from the stored evidence")}>Evaluate again</Button>}
-        {analyst && r.data_origin === "lab" && r.status === "completed" && <Button busy={pull.busy} onClick={() => void pull.run()}>Fetch from Wazuh</Button>}
+        {analyst && r.data_origin === "lab" && ["completed", "failed", "timeout"].includes(r.status) && <Button busy={pull.busy} onClick={() => void pull.run()}>Fetch from Wazuh</Button>}
         <a className="btn plain" href={`/api/v1/reports/run/${r.id}`} target="_blank" rel="noreferrer">Report</a>
       </PageHead>
       <div className="stack">
@@ -62,6 +62,7 @@ function Content({ r, reload }: { r: RunDetail; reload: () => void }) {
           ["Technique", <Technique key="t" id={r.simulation.technique} name={r.simulation.technique_name} />],
           ["Host", r.host],
           ["Status", <RunState key="s" status={r.status} />],
+          r.execution !== null && ["Execution", EXECUTION[r.execution]],
           ["Started", <Time key="a" value={r.started_at} />],
           ["Ended", <Time key="b" value={r.ended_at} />],
           ["Marker", <code key="m">{r.marker}</code>],
@@ -218,10 +219,14 @@ function Failures({ items }: { items: Failure[] }) {
 function Findings({ r }: { r: RunDetail }) {
   const duplicates = r.findings.duplicates ?? [];
   const incorrect = r.findings.incorrect ?? [];
-  if (!duplicates.length && !incorrect.length) return null;
+  const blocks = r.findings.blocks ?? [];
+  if (!duplicates.length && !incorrect.length && !blocks.length) return null;
   return (
-    <Panel title="Alert findings">
+    <Panel title="Findings">
       <ul className="notes">
+        {blocks.map((b) => (
+          <li key={b.event_id}><b>{b.control}</b>: {b.detail}. {b.confirmed ? `Belongs to this run, linked by ${b.method.replaceAll("_", " ")}.` : "Not proven to belong to this run or to have stopped it."}</li>
+        ))}
         {duplicates.map((d) => <li key={d.first_alert_id}><b>{d.rule_name}</b> raised {plural(d.duplicate_ids.length, "duplicate alert")} for the same entity.</li>)}
         {incorrect.map((i) => <li key={i.alert_id}><b>{i.rule_name}</b>: {i.detail}</li>)}
       </ul>

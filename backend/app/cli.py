@@ -1,4 +1,4 @@
-"""Command line: ptp init | migrate | create-admin | seed-demo | import-atomics | serve"""
+"""Command line: ptp init | migrate | create-admin | unlock | reevaluate | seed-demo | import-atomics | serve"""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from backend.app.db import Database
 from backend.app.errors import AppError
 from backend.app.main import schema_problem
 from backend.app.models import Run
-from backend.app.services import auth, catalog, demo, rules
+from backend.app.services import auth, catalog, demo, rules, runs
 from backend.app.services.audit import Actor
 
 CLI = Actor("cli")
@@ -106,6 +106,31 @@ def _unlock(args: argparse.Namespace) -> int:
     return 0
 
 
+def _reevaluate(_: argparse.Namespace) -> int:
+    """Judge every finished run again. Each run is its own transaction, so the server can keep working."""
+    settings = get_settings()
+    db = _open(settings)
+    with db.sessions() as session:
+        ids = session.scalars(select(Run.id).where(Run.status.not_in(runs.ACTIVE)).order_by(Run.created_at)).all()
+    changed: Counter[str] = Counter()
+    failed = 0
+    for run_id in ids:
+        try:
+            with db.sessions.begin() as session:
+                run = runs.get(session, run_id)
+                before = run.verdict
+                runs.evaluate_run(session, settings, run)
+                if run.verdict != before:
+                    changed[f"{before} -> {run.verdict}"] += 1
+        except AppError as exc:
+            failed += 1
+            print(f"Run {run_id}: {exc.message}", file=sys.stderr)
+    print(f"Judged {len(ids) - failed} run(s) again; {changed.total()} verdict(s) changed, {failed} failed")
+    for text, count in sorted(changed.items()):
+        print(f"  {text}: {count}")
+    return 1 if failed else 0
+
+
 def _seed_demo(_: argparse.Namespace) -> int:
     settings = get_settings()
     db = _open(settings)
@@ -162,6 +187,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     p = sub.add_parser("unlock", help="end every login wait of a user name")
     p.add_argument("username")
     p.set_defaults(run=_unlock)
+    sub.add_parser("reevaluate", help="judge all finished runs again from the stored evidence").set_defaults(
+        run=_reevaluate
+    )
     sub.add_parser("seed-demo", help="run the synthetic demo campaign").set_defaults(run=_seed_demo)
     p = sub.add_parser("import-atomics", help="import Atomic Red Team descriptions (never commands)")
     group = p.add_mutually_exclusive_group(required=True)

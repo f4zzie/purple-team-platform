@@ -23,6 +23,12 @@ def latest(technique: str, verdict: Verdict, simulation: str = "s") -> LatestVer
         (2, [Verdict.DETECTED, Verdict.TELEMETRY_PARTIAL], "telemetry_gap"),
         (2, [Verdict.DETECTED, Verdict.TELEMETRY_MISSING, Verdict.MISSED_NO_RULE], "validated_failing"),
         (0, [Verdict.MISSED_NO_RULE], "validated_failing"),
+        (2, [Verdict.POSSIBLY_DETECTED], "possibly_detected"),
+        (2, [Verdict.DETECTED, Verdict.POSSIBLY_DETECTED], "possibly_detected"),
+        (2, [Verdict.POSSIBLY_DETECTED, Verdict.TELEMETRY_MISSING], "telemetry_gap"),
+        (2, [Verdict.EXECUTION_FAILED, Verdict.INSUFFICIENT_EVIDENCE], "rule_only"),
+        (0, [Verdict.PREVENTED], "validated_prevented"),
+        (0, [Verdict.PREVENTED, Verdict.DETECTED], "validated_prevented"),
     ],
 )
 def test_states(rules: int, verdicts: list[Verdict], state: str) -> None:

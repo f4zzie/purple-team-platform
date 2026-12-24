@@ -8,10 +8,11 @@ import { Verdict, VERDICTS } from "./verdict";
 export function Funnel({ metrics, link }: { metrics: Metrics; link: (verdict: VerdictName) => string }) {
   const v = metrics.verdicts;
   const stages: { label: string; loss: VerdictName[] }[] = [
-    { label: "Executed", loss: ["NOT_EXECUTED"] },
+    { label: "Executed", loss: ["NOT_EXECUTED", "INSUFFICIENT_EVIDENCE", "EXECUTION_FAILED", "PREVENTED"] },
     { label: "Telemetry complete", loss: ["TELEMETRY_MISSING", "TELEMETRY_PARTIAL"] },
     { label: "Rule matches", loss: ["MISSED_NO_RULE", "MISSED_RULE_FAILED"] },
     { label: "Alert raised", loss: ["MISSED_ALERT_NOT_RAISED"] },
+    { label: "Alert confirmed", loss: ["POSSIBLY_DETECTED"] },
     { label: "In time", loss: ["DETECTED_LATE"] },
   ];
   const total = metrics.expectations;

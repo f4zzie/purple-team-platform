@@ -9,7 +9,7 @@ uv run ptp seed-demo
 make run
 ```
 
-`seed-demo` enables the 51 shipped SigmaHQ rules and runs 24 simulations. Nine of them carry an injected fault, so that every verdict occurs. It prints:
+`seed-demo` enables the 51 shipped SigmaHQ rules and runs 24 simulations. Twelve of them carry an injected fault, so that every verdict occurs that needs no real agent. It prints:
 
 ```
   DETECTED: 13

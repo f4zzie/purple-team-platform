@@ -28,12 +28,13 @@ from backend.app.services import audit, campaigns, improve, lab, rules, runs, te
 from backend.app.services.campaigns import CampaignItem
 from backend.app.services.runs import SyntheticOptions
 from engine import attack
+from engine.verdicts import CONCLUSIONS, Verdict
 
 router = APIRouter()
 
 _RUN = (
     "id", "campaign_id", "simulation_id", "mode", "data_origin", "status", "status_reason", "host", "marker", "options",
-    "started_at", "ended_at", "clock_skew_seconds", "agent_id", "agent_pid", "authorization_id", "verdict",
+    "started_at", "ended_at", "clock_skew_seconds", "agent_id", "agent_pid", "authorization_id", "execution", "verdict",
     "evaluated_at", "created_at", "created_by",
 )  # fmt: skip
 _VERDICT = (
@@ -50,8 +51,9 @@ ALERT = (
     "severity", "techniques", "event_ids", "pid", "image", "user",
 )  # fmt: skip
 VerdictName = Literal[
-    "", "DETECTED", "DETECTED_LATE", "MISSED_NO_RULE", "MISSED_RULE_FAILED", "MISSED_ALERT_NOT_RAISED",
-    "TELEMETRY_PARTIAL", "TELEMETRY_MISSING", "NOT_EXECUTED",
+    "", "PREVENTED", "DETECTED", "DETECTED_LATE", "POSSIBLY_DETECTED", "MISSED_NO_RULE", "MISSED_RULE_FAILED",
+    "MISSED_ALERT_NOT_RAISED", "TELEMETRY_PARTIAL", "TELEMETRY_MISSING", "INSUFFICIENT_EVIDENCE", "EXECUTION_FAILED",
+    "NOT_EXECUTED",
 ]  # fmt: skip
 
 
@@ -90,6 +92,10 @@ class RerunBody(Body):
 class Decision(Body):
     note: Note = ""
     content: str | None = Field(default=None, max_length=600_000)
+
+
+def verdict_row(v: VerdictRow) -> dict[str, Any]:
+    return pick(v, *_VERDICT) | {"conclusion": CONCLUSIONS[Verdict(v.verdict)].value}
 
 
 def run_row(run: Run, name: str) -> dict[str, Any]:
@@ -180,7 +186,7 @@ def get_run(run_id: Uuid, _: Viewer, db: Db, settings: Config) -> dict[str, Any]
         },
         "findings": run.findings,
         "steps": [pick(s, "at", "name", "status", "detail") for s in steps],
-        "verdicts": [pick(v, *_VERDICT) | v.detail for v in verdicts],
+        "verdicts": [verdict_row(v) | v.detail for v in verdicts],
         "events_total": total,
         "events": [event_row(e) | pick(link, "method", "confidence", "outside_window") for e, link in events],
         "alerts": [pick(a, *ALERT) | {"role": role} for a, role in alerts],
@@ -256,7 +262,7 @@ def get_campaign(campaign_id: Uuid, _: Viewer, db: Db) -> dict[str, Any]:
     return pick(row, *_CAMPAIGN, "items") | {
         "metrics": campaigns.metrics([v for _, v in pairs]),
         "verdicts": [
-            pick(v, *_VERDICT) | {"host": run.host, "started_at": run.started_at, "options": run.options}
+            verdict_row(v) | {"host": run.host, "started_at": run.started_at, "options": run.options}
             for run, v in pairs
         ],
         "reruns": [pick(c, "id", "name", "created_at") for c in children],
@@ -295,7 +301,7 @@ def verdicts(
         query = query.where(VerdictRow.technique.startswith(attack.canonical(technique), autoescape=True))
     rows, total = page(db, query, limit, offset)
     items = [
-        pick(v, *_VERDICT) | {"host": host, "started_at": started, "simulation_name": name}
+        verdict_row(v) | {"host": host, "started_at": started, "simulation_name": name}
         for v, host, started, name in rows
     ]
     return {"items": items, "total": total}

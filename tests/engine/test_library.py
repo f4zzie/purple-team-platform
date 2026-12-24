@@ -15,7 +15,7 @@ from engine.scenarios.generator import FailureModes, SyntheticRun
 from engine.scenarios.generator import run as generate
 from engine.simulations import library
 from engine.simulations.model import DefinitionError, SimulationDefinition, parse_definition
-from engine.verdicts import RuleEntry, RunEvaluation, RunFacts, Verdict, evaluate
+from engine.verdicts import Execution, RuleEntry, RunEvaluation, RunFacts, Verdict, evaluate
 from tests.support.factories import HOST, MARKER, T0, at
 
 AGENT_TESTS = Path(__file__).parents[2] / "integrations" / "agent" / "tests"
@@ -32,7 +32,8 @@ def simulate(
     made = generate(
         sim, host=HOST, marker=MARKER, started_at=T0, seed=seed, modes=modes or FailureModes(), enabled_rules=active
     )
-    facts = RunFacts(RunWindow(HOST, T0, made.ended_at, MARKER), made.failure is None, "completed", made.failure or "")
+    execution = Execution.NOT_EXECUTED if made.failure else Execution.EXECUTED
+    facts = RunFacts(RunWindow(HOST, T0, made.ended_at, MARKER), execution, "completed", made.failure or "")
     entries = [RuleEntry(r, r in active) for r in RULES.values()] + [
         RuleEntry(r, True) for r in active if r.id not in RULES
     ]
@@ -103,7 +104,7 @@ def test_an_earlier_run_with_the_same_seed_does_not_fill_a_telemetry_gap() -> No
     start = at(120)
     modes = FailureModes(noise=0, drop_feeds=("*",))
     broken = generate(sim, marker="ptp-00000000000b", started_at=start, modes=modes, **common)  # type: ignore[arg-type]
-    facts = RunFacts(RunWindow(HOST, start, broken.ended_at, "ptp-00000000000b"), True, "completed")
+    facts = RunFacts(RunWindow(HOST, start, broken.ended_at, "ptp-00000000000b"), Execution.EXECUTED, "completed")
     entries = [RuleEntry(r, True) for r in RULES.values()]
     result = evaluate(sim, facts, healthy.events + broken.events, healthy.alerts + broken.alerts, entries)
     assert result.headline is Verdict.TELEMETRY_MISSING

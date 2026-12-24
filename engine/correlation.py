@@ -9,6 +9,9 @@ Methods, strongest first:
 
 When a run has anchors (marker or agent PID), `host_window` is no longer good enough for evidence that is
 bound to a process: activity of an unrelated process must not be mistaken for the test.
+
+Links below `CONFIRMING` (host and time, or only the same program name) never confirm a detection. They are
+shown as possible.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ CONFIDENCE = {
     "process_ancestry_pid": 0.8,
     "host_window": 0.5,
 }
+CONFIRMING = 0.8
 
 
 @dataclass(slots=True)
@@ -37,6 +41,8 @@ class RunWindow:
     ended_at: datetime
     marker: str
     agent_pid: int | None = None
+    # The agent's own process: the parent of everything it starts, also of a program that was refused.
+    launcher_pid: int | None = None
     # Host clock minus platform clock, when it was measured. Event times are corrected with it.
     clock_skew_seconds: float | None = None
 
@@ -156,6 +162,15 @@ def correlate(window: RunWindow, events: Iterable[Event]) -> Correlation:
     return result
 
 
+def attribution_of(event: Event, window: RunWindow, corr: Correlation) -> Attribution:
+    """Like the stored attribution, but a child of the agent counts too: a refused program has no PID to report."""
+    found = corr.events[event.id]
+    launched = window.launcher_pid is not None and event.ecs.get("process.parent.pid") == window.launcher_pid
+    if launched and not corr.strong(event.id) and event.id in corr.in_window:
+        return Attribution("agent_child", CONFIDENCE["process_ancestry_pid"])
+    return found
+
+
 @dataclass(slots=True)
 class AlertFit:
     """`fits` is None when the alert names no entity, so only host and time speak for it."""
@@ -164,9 +179,35 @@ class AlertFit:
     method: str
     confidence: float
 
+    @property
+    def confirms(self) -> bool:
+        return self.fits is True and self.confidence >= CONFIRMING
 
-def fit_alert(alert: Alert, window: RunWindow, corr: Correlation, causal: Sequence[Event]) -> AlertFit:
-    """Does this alert concern the run's own activity (or the given causal events)?"""
+
+class CausalIndex:
+    """What alerts are compared with, prepared once per set of causal events instead of once per alert."""
+
+    def __init__(self, causal: Sequence[Event], corr: Correlation):
+        self.ids: dict[str, float] = {}
+        self.keys: dict[str, float] = {}
+        self.images: set[str] = set()
+        self.strong_pids: set[int] = set()
+        for event in causal:
+            attribution = corr.events.get(event.id)
+            sure = attribution.confidence if attribution else CONFIDENCE["host_window"]
+            self.ids[event.id] = sure
+            for key in process_keys(event):
+                self.keys[key] = max(sure, self.keys.get(key, 0.0))
+            self.images.add(str(event.ecs.get("process.executable", "")).lower())
+            if event.pid is not None and corr.strong(event.id):
+                self.strong_pids.add(event.pid)
+
+
+def fit_alert(alert: Alert, window: RunWindow, corr: Correlation, causal: Sequence[Event] | CausalIndex) -> AlertFit:
+    """Does this alert concern the run's own activity (or the given causal events)?
+
+    An alert is never tied more firmly to the run than the event or process that links the two.
+    """
     if host_key(alert.host) != host_key(window.host):
         return AlertFit(False, "other_host", 1.0)
     found = markers_in(alert.raw)
@@ -174,31 +215,35 @@ def fit_alert(alert: Alert, window: RunWindow, corr: Correlation, causal: Sequen
         return AlertFit(True, "marker", CONFIDENCE["marker"])
     if found or any(i in corr.foreign for i in alert.event_ids):
         return AlertFit(False, "other_run", 1.0)
-    causal_ids = {e.id for e in causal}
-    if causal_ids & set(alert.event_ids):
-        event_id = next(i for i in alert.event_ids if i in causal_ids)
-        attribution = corr.events.get(event_id)
-        return AlertFit(True, "event", attribution.confidence if attribution else 0.5)
-    for event_id in alert.event_ids:
-        if corr.strong(event_id):
-            return AlertFit(True, "event", corr.events[event_id].confidence)
+    index = causal if isinstance(causal, CausalIndex) else CausalIndex(causal, corr)
+    linked = [index.ids[i] for i in alert.event_ids if i in index.ids]
+    linked += [corr.events[i].confidence for i in alert.event_ids if corr.strong(i)]
+    if linked and max(linked) >= CONFIRMING:
+        return AlertFit(True, "event", max(linked))
     keys = set()
     if alert.process_guid:
         keys.add(f"guid:{alert.process_guid.lower()}")
     elif alert.pid is not None:
         keys.add(f"pid:{alert.pid}")
     if keys:
-        causal_keys = {k for e in causal for k in process_keys(e)}
         in_time = window.started_at - WINDOW_TOLERANCE <= alert.timestamp
-        if keys & (corr.process_keys | causal_keys) and (alert.process_guid or in_time):
-            return AlertFit(True, "process", 0.9 if alert.process_guid else 0.8)
+        if alert.process_guid or in_time:
+            sure = 0.9 if alert.process_guid else 0.8
+            if keys & corr.process_keys:
+                return AlertFit(True, "process", sure)
+            if linked:
+                return AlertFit(True, "event", max(linked))
+            if known := [index.keys[k] for k in keys if k in index.keys]:
+                return AlertFit(True, "process", min(sure, max(known)))
         # The same process may be known by PID in one source and by GUID in the other.
-        if alert.pid is not None and any(e.pid == alert.pid and corr.strong(e.id) for e in causal):
+        if alert.pid is not None and alert.pid in index.strong_pids:
             return AlertFit(True, "process", 0.8)
-        return AlertFit(False, "other_process", 0.9)
+        if not linked:
+            return AlertFit(False, "other_process", 0.9)
+    if linked:
+        return AlertFit(True, "event", max(linked))
     if alert.image:
-        images = {str(e.ecs.get("process.executable", "")).lower() for e in causal}
-        if alert.image.lower() in images:
+        if alert.image.lower() in index.images:
             return AlertFit(True, "image", 0.6)
         return AlertFit(False, "other_image", 0.6)
     if alert.event_ids and any(i in corr.in_window for i in alert.event_ids):

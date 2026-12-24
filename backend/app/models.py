@@ -193,11 +193,13 @@ class Run(Base):
     ended_at: Mapped[datetime | None]
     clock_skew_seconds: Mapped[float | None]
     agent_pid: Mapped[int | None]
+    launcher_pid: Mapped[int | None]  # the agent itself: the parent of a program that was not allowed to start
     agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id"))
     authorization_id: Mapped[str | None] = mapped_column(ForeignKey("authorizations.id"))
+    execution: Mapped[str | None] = mapped_column(String(20))  # engine.verdicts.Execution, set by the evaluation
     verdict: Mapped[str | None] = mapped_column(String(32), index=True)
     evaluated_at: Mapped[datetime | None]
-    findings: Mapped[dict[str, Any]] = mapped_column(default=dict)  # duplicates, incorrect detections, counts
+    findings: Mapped[dict[str, Any]] = mapped_column(default=dict)  # duplicates, incorrect detections, blocks
     created_at: Mapped[datetime] = mapped_column(default=now, index=True)
     created_by: Mapped[str] = mapped_column(Short)
 

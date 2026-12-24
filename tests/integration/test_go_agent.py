@@ -84,7 +84,7 @@ class Lab:
         self.post("/simulations", source=SIMULATION)
         self.target = self.post("/targets", hostname=HOST, platform="linux", lab_confirmed=True)["id"]
         agent = self.post("/agents", name="real", target_id=self.target)
-        self.agent, self.dir, self.binary = agent["id"], directory, binary
+        self.agent, self.dir, self.binary, self.sensor = agent["id"], directory, binary, ""
         shutil.copytree(AGENT / "tests", directory / "tests")
         self.write("token", agent["token"])
         digests = subprocess.run(
@@ -113,6 +113,34 @@ class Lab:
         assert answer.is_success, answer.text
         return answer.json() if answer.content else {}  # type: ignore[no-any-return]
 
+    def install(self, test_id: str, command: list[str]) -> str:
+        """Add another harmless test to this host and a simulation that uses it."""
+        definition = json.loads((AGENT / "tests" / f"{TEST}.json").read_text()) | {"id": test_id, "command": command}
+        path = self.dir / "tests" / f"{test_id}.json"
+        path.write_text(json.dumps(definition))
+        path.chmod(0o600)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        allowed = json.loads((self.dir / "allowlist.json").read_text())
+        allowed["tests"].append({"id": test_id, "sha256": digest})
+        self.write("allowlist.json", json.dumps(allowed))
+        source = SIMULATION.replace("lab-echo-marker", test_id).replace("/echo", "/" + command[0].rsplit("/", 1)[-1])
+        head = source.split("lab_agent:")[0]
+        self.post("/simulations", source=f"{head}lab_agent: {{test_id: {test_id}, sha256: {digest}}}\n")
+        return test_id
+
+    def ingest(self, content: str, **params: str) -> dict[str, Any]:
+        if not self.sensor:
+            self.sensor = self.post("/ingest-tokens", name="sensor")["token"]
+        pushed = httpx.post(
+            f"{self.http.base_url}telemetry/ingest",
+            content=content,
+            params=params,
+            headers={"Authorization": f"Bearer {self.sensor}"},
+            timeout=20,
+        )
+        assert pushed.status_code == 200, pushed.text
+        return pushed.json()  # type: ignore[no-any-return]
+
     def authorize(self) -> str:
         moment = datetime.now(UTC)
         body = {
@@ -124,11 +152,11 @@ class Lab:
         }
         return str(self.post("/authorizations", **body)["id"])
 
-    def order(self, mode: str, authorization: str | None = None) -> str:
+    def order(self, mode: str, authorization: str | None = None, simulation: str = "lab-echo-marker") -> str:
         return str(
             self.post(
                 "/runs/agent",
-                simulation_id="lab-echo-marker",
+                simulation_id=simulation,
                 agent_id=self.agent,
                 mode=mode,
                 authorization_id=authorization,
@@ -210,7 +238,15 @@ def test_an_authorised_echo_runs_and_is_judged_by_its_telemetry(lab: Lab) -> Non
     assert run["agent_pid"] > 0
     assert run["verdict"] == "TELEMETRY_MISSING", "no sensor has delivered anything yet"
 
-    # What Sysmon for Linux would have written for this process.
+    lab.ingest(process_record(run, "/usr/bin/echo", f"/usr/bin/echo purple-team {run['marker']}"))
+    run = lab.run(order)
+    assert run["verdict"] == "MISSED_NO_RULE"
+    assert run["events"][0]["method"] == "marker"
+    assert run["verdicts"][0]["flags"] == ["PROVISIONAL"], "an alert could still arrive"
+
+
+def process_record(run: dict[str, Any], image: str, command: str) -> str:
+    """A test fixture in the format of Sysmon for Linux. It stands in for a sensor and proves nothing about one."""
     when = (datetime.fromisoformat(run["started_at"])).isoformat(timespec="milliseconds")
     event = {
         "@timestamp": when,
@@ -222,21 +258,68 @@ def test_an_authorised_echo_runs_and_is_judged_by_its_telemetry(lab: Lab) -> Non
             "computer_name": HOST,
             "event_data": {
                 "ProcessId": str(run["agent_pid"]),
-                "Image": "/usr/bin/echo",
-                "CommandLine": f"/usr/bin/echo purple-team {run['marker']}",
+                "Image": image,
+                "CommandLine": command,
                 "User": "tester",
             },
         },
     }
-    token = lab.post("/ingest-tokens", name="sensor")["token"]
-    pushed = httpx.post(
-        f"{lab.http.base_url}telemetry/ingest",
-        content=json.dumps(event),
-        headers={"Authorization": f"Bearer {token}"},
-        timeout=20,
-    )
-    assert pushed.status_code == 200, pushed.text
+    return json.dumps(event)
+
+
+not_root = pytest.mark.skipif(os.geteuid() == 0, reason="the agent refuses to run as root")
+
+
+@not_root
+def test_a_program_that_ran_and_failed_is_not_called_not_executed(lab: Lab) -> None:
+    """Finding P2 of the audit: exit code 1 was reported as "the simulation did not run"."""
+    test = lab.install("linux-false-marker", ["/usr/bin/false", "{marker}"])
+    order = lab.order("execute", lab.authorize(), test)
+    assert lab.poll(execute=True).returncode == 0
     run = lab.run(order)
-    assert run["verdict"] == "MISSED_NO_RULE"
-    assert run["events"][0]["method"] == "marker"
-    assert run["verdicts"][0]["flags"] == ["PROVISIONAL"], "an alert could still arrive"
+    assert (run["status"], run["execution"], run["verdict"]) == ("failed", "EXECUTION_FAILED", "EXECUTION_FAILED")
+    assert "exit status 1" in run["verdicts"][0]["summary"]
+    assert "No security control" in " ".join(run["verdicts"][0]["notes"])
+
+    # Its telemetry arrives: the behaviour took place, so it is judged like any other.
+    lab.ingest(process_record(run, "/usr/bin/false", f"/usr/bin/false {run['marker']}"))
+    run = lab.run(order)
+    assert (run["execution"], run["verdict"]) == ("EXECUTION_FAILED", "MISSED_NO_RULE")
+    assert "EXECUTION_FAILED" in run["verdicts"][0]["flags"]
+
+
+@not_root
+def test_a_program_that_does_not_exist_was_not_executed(lab: Lab) -> None:
+    test = lab.install("linux-no-program", ["/usr/bin/ptp-no-such-program", "{marker}"])
+    order = lab.order("execute", lab.authorize(), test)
+    assert lab.poll(execute=True).returncode == 0
+    run = lab.run(order)
+    assert (run["status"], run["execution"], run["verdict"]) == ("failed", "NOT_EXECUTED", "NOT_EXECUTED")
+    assert "could not be started" in run["status_reason"]
+    assert run["agent_pid"] is None
+
+
+@not_root
+def test_only_a_control_that_names_the_process_makes_it_prevented(lab: Lab) -> None:
+    test = lab.install("linux-false-marker", ["/usr/bin/false", "{marker}"])
+    order = lab.order("execute", lab.authorize(), test)
+    assert lab.poll(execute=True).returncode == 0
+    run = lab.run(order)
+    stamp = datetime.fromisoformat(run["started_at"]).timestamp()
+
+    def denial(pid: int, serial: int) -> str:
+        """The format of an AppArmor denial in the audit log; a test fixture, not a real denial."""
+        return (
+            f'type=AVC msg=audit({stamp:.3f}:{serial}): apparmor="DENIED" operation="exec" profile="lab" '
+            f'name="/usr/bin/false" pid={pid} comm="ptp-agent"'
+        )
+
+    lab.ingest(denial(run["agent_pid"] + 100_000, 1), parser="auditd", host=HOST)
+    other = lab.run(order)
+    assert other["verdict"] == "EXECUTION_FAILED", "the denial of another process proves nothing"
+    assert other["findings"]["blocks"][0]["confirmed"] is False
+
+    lab.ingest(denial(run["agent_pid"], 2), parser="auditd", host=HOST)
+    mine = lab.run(order)
+    assert (mine["status"], mine["execution"], mine["verdict"]) == ("failed", "PREVENTED", "PREVENTED")
+    assert "AppArmor blocked the test" in mine["verdicts"][0]["summary"]

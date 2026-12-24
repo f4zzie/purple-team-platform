@@ -19,6 +19,7 @@ type Result struct {
 	Output    string    `json:"output,omitempty"`
 	Truncated bool      `json:"truncated,omitempty"`
 	PID       int       `json:"pid,omitempty"`
+	Launcher  int       `json:"launcher_pid,omitempty"` // this agent; the parent of a program that was refused
 	Hostname  string    `json:"hostname"`
 	StartedAt time.Time `json:"started_at"`
 	EndedAt   time.Time `json:"ended_at"`
@@ -78,7 +79,7 @@ func runOnce(argv []string, marker string, timeout time.Duration, maxOutput int)
 	command.WaitDelay = 2 * time.Second // do not hang on a child that keeps the pipe open
 	isolate(command)
 
-	result := Result{StartedAt: time.Now().UTC()}
+	result := Result{StartedAt: time.Now().UTC(), Launcher: os.Getpid()}
 	err := command.Start()
 	if err == nil {
 		result.PID = command.Process.Pid

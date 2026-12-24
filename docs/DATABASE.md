@@ -8,6 +8,8 @@ SQLite by default, PostgreSQL by setting `PTP_DATABASE_URL`. Both use the same m
 |---|---|
 | `0001_initial` | All tables |
 | `0002_audit_append_only` | Triggers that refuse to change or delete rows of `audit_log` |
+| `0003_login_throttle` | Failed sign-ins, for the limits per account and address |
+| `0004_certainty` | Outcome of the execution per run. Lowers stored verdicts that rested on weak links to `POSSIBLY_DETECTED`, and names failed and lost runs as such. `ptp reevaluate` judges stored runs again with the current rules of judgement |
 
 ## Tables
 

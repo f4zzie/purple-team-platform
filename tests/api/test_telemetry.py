@@ -112,10 +112,11 @@ def test_a_manual_run_from_silence_to_detection(analyst: TestClient, target: str
     result = upload(analyst, [wazuh_alert(start + timedelta(seconds=25), event)])
     assert result["parser"] == "wazuh"
     assert (result["events"], result["alerts"], result["duplicates"]) == (0, 1, 1)
-    assert result["evaluated"][0]["after"] == "DETECTED"
+    # Nobody put the marker into the command line, so another start of whoami could be meant.
+    assert result["evaluated"][0]["after"] == "POSSIBLY_DETECTED"
     detail = ok(analyst.get(f"/api/v1/runs/{run['id']}"))
     assert detail["verdicts"][0]["latency_seconds"] == pytest.approx(15, abs=1.1)
-    assert "WEAK_CORRELATION" in detail["verdicts"][0]["flags"]  # no marker was used
+    assert "WEAK_CORRELATION" in detail["verdicts"][0]["flags"]
     assert "Lab data" in analyst.get(f"/api/v1/reports/run/{run['id']}").text
 
 

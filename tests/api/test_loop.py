@@ -40,9 +40,13 @@ def test_the_demo_campaign_yields_every_verdict(campaign: dict[str, Any]) -> Non
         "win-wmi-process-create": "NOT_EXECUTED",
         "win-rundll32-proxy": "MISSED_NO_RULE",
         "win-powershell-encoded": "DETECTED",
+        "win-uac-bypass-fodhelper": "POSSIBLY_DETECTED",
+        "win-office-macro": "PREVENTED",
+        "win-admin-share": "EXECUTION_FAILED",
     }
     assert {k: by_simulation[k]["verdict"] for k in expected} == expected
-    assert set(expected.values()) == {v.value for v in Verdict}
+    # The remaining one means that a lab agent never reported back, which no synthetic run can imitate.
+    assert set(expected.values()) == {v.value for v in Verdict} - {"INSUFFICIENT_EVIDENCE"}
     assert "DUPLICATES" in by_simulation["win-powershell-encoded"]["flags"]
     assert "CLOCK_SKEW_RECORDED" in by_simulation["win-shadow-copy-delete"]["flags"]
     for verdict in campaign["verdicts"]:
@@ -56,9 +60,12 @@ def test_figures_have_honest_denominators(campaign: dict[str, Any]) -> None:
     found = counts["DETECTED"] + counts["DETECTED_LATE"]
     missed = sum(n for name, n in counts.items() if name.startswith("MISSED"))
     assert figures["detected"] == found
-    assert figures["judged"] == found + missed
-    assert figures["detection_rate"] == pytest.approx(found / (found + missed), abs=1e-4)
-    assert figures["executed"] == figures["expectations"] - counts["NOT_EXECUTED"]
+    possible = counts["POSSIBLY_DETECTED"]
+    assert possible == figures["possibly_detected"] == 1
+    assert figures["judged"] == found + missed + possible
+    assert figures["detection_rate"] == pytest.approx(found / (found + missed + possible), abs=1e-4)
+    assert figures["executed"] == figures["expectations"] - counts["NOT_EXECUTED"] - counts["PREVENTED"]
+    assert figures["observed"] == figures["executed"] - counts["EXECUTION_FAILED"]
 
 
 def suggestion(client: TestClient, run_id: str, kind: str) -> dict[str, Any]:

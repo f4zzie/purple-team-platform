@@ -17,7 +17,7 @@ from backend.app.models import Campaign, Run, VerdictRow, now
 from backend.app.services import audit
 from backend.app.services.audit import Actor
 from backend.app.services.runs import SyntheticOptions, run_synthetic
-from engine.verdicts import FOUND, GAP, MISSED, Verdict
+from engine.verdicts import FOUND, GAP, MISSED, NO_STATEMENT, Verdict
 
 SPACING = timedelta(minutes=10)
 
@@ -98,20 +98,28 @@ def rerun(db: Session, settings: Settings, actor: Actor, campaign_id: str, name:
 
 
 def metrics(rows: Sequence[VerdictRow]) -> dict[str, Any]:
-    """Every rate comes with its numerator and denominator. Unjudged expectations are never counted as misses."""
+    """Every rate comes with its numerator and denominator. Unjudged expectations are never counted as misses.
+
+    A possible detection was judged but is not counted as detected, so the rate is a lower bound.
+    """
     counts = Counter(r.verdict for r in rows)
     detected = sum(counts[v] for v in FOUND)
-    judged = detected + sum(counts[v] for v in MISSED)
-    executed = judged + sum(counts[v] for v in GAP)
-    latencies = [r.latency_seconds for r in rows if r.latency_seconds is not None and r.latency_seconds >= 0]
-    qualities = [r.quality_score for r in rows if r.quality_score is not None]
+    possible = counts[Verdict.POSSIBLY_DETECTED]
+    judged = detected + possible + sum(counts[v] for v in MISSED)
+    observed = judged + sum(counts[v] for v in GAP)
+    sure = [r for r in rows if r.verdict in FOUND]
+    latencies = [r.latency_seconds for r in sure if r.latency_seconds is not None]
+    qualities = [r.quality_score for r in sure if r.quality_score is not None]
     return {
         "expectations": len(rows),
-        "executed": executed,
+        "executed": observed + counts[Verdict.EXECUTION_FAILED],
+        "prevented": counts[Verdict.PREVENTED],
+        "observed": observed,
         "judged": judged,
         "detected": detected,
+        "possibly_detected": possible,
         "detection_rate": round(detected / judged, 4) if judged else None,
-        "telemetry_rate": round(judged / executed, 4) if executed else None,
+        "telemetry_rate": round(judged / observed, 4) if observed else None,
         "median_latency_seconds": round(median(latencies), 3) if latencies else None,
         "mean_quality": round(sum(qualities) / len(qualities), 1) if qualities else None,
         "verdicts": {v.value: counts.get(v.value, 0) for v in Verdict},
@@ -134,15 +142,17 @@ def run_counts(db: Session, ids: Sequence[str]) -> dict[str, int]:
 
 
 _LEVEL = {
-    **{v.value: 0 for v in (*GAP, Verdict.NOT_EXECUTED)},
+    **{v.value: 0 for v in (*GAP, *NO_STATEMENT)},
     **{v.value: 1 for v in MISSED},
-    Verdict.DETECTED_LATE.value: 2,
-    Verdict.DETECTED.value: 3,
+    Verdict.POSSIBLY_DETECTED.value: 2,
+    Verdict.DETECTED_LATE.value: 3,
+    Verdict.DETECTED.value: 4,
+    Verdict.PREVENTED.value: 4,
 }
 
 
 def compare(db: Session, before_id: str, after_id: str) -> dict[str, Any]:
-    """Pair the expectations of two campaigns. Order of quality: not judged < missed < late < detected."""
+    """Pair the expectations of two campaigns. Order of quality: not judged < missed < possible < late < detected, prevented."""
     before, after = get(db, before_id), get(db, after_id)
     if before.id == after.id:
         raise Invalid("Choose two different campaigns")

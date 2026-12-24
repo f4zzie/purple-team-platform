@@ -48,12 +48,13 @@ function Content({ d }: { d: Data }) {
   const { origin } = useApp();
   return (
     <div className="stack">
-      <Panel title="Where detection breaks" aside={<span className="muted">{plural(m.expectations, "expectation")} that were executed</span>}>
+      <Panel title="Where detection breaks" aside={<span className="muted">{plural(m.expectations, "expectation")} with a result</span>}>
         <div className="hero">
           <div className="hero-figure">
             <b>{percent(m.detection_rate)}</b>
             <span>detected, {m.detected} of {m.judged} that could be judged</span>
-            <small>{plural(m.executed - m.judged, "expectation")} could not be judged, because telemetry was missing. They do not count as misses.</small>
+            {m.possibly_detected > 0 && <small>{plural(m.possibly_detected, "possible detection")} without proof of the link to the run. They do not count as detected.</small>}
+            <small>{plural(m.observed - m.judged, "expectation")} could not be judged, because telemetry was missing. They do not count as misses.</small>
           </div>
           <Funnel metrics={m} link={(v) => `/detections?verdict=${v}`} />
         </div>
@@ -66,7 +67,7 @@ function Content({ d }: { d: Data }) {
       </div>
       <div className="columns wide-left">
         <Panel title="Needs attention" flush aside={<Link to="/detections">All verdicts</Link>}>
-          {d.gaps.length === 0 ? <Empty title="Every latest verdict is Detected" /> : (
+          {d.gaps.length === 0 ? <Empty title="Every latest verdict is Detected or Prevented" /> : (
             <Table label="Expectations that were not detected" head={["Verdict", "Technique", "What happened"]}>
               {d.gaps.map((g) => (
                 <tr key={`${g.run_id}-${g.summary}`}>
@@ -114,7 +115,7 @@ function Content({ d }: { d: Data }) {
         </Panel>
       </div>
       <details className="panel">
-        <summary>What the eight verdicts mean</summary>
+        <summary>What the verdicts mean</summary>
         <VerdictLegend />
       </details>
     </div>

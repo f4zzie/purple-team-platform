@@ -311,7 +311,7 @@ def report(db: Session, settings: Settings, agent: Agent, job_id: str, result: d
     if status == "completed" and job.mode != "execute":
         raise Invalid("A dry-run job cannot have been executed")
     run.started_at, run.ended_at = start, end
-    run.agent_pid = result.get("pid") or None
+    run.agent_pid, run.launcher_pid = result.get("pid") or None, result.get("launcher_pid") or None
     job.status = "done"
     job.result = {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in result.items()}
     run.status = status
@@ -320,7 +320,7 @@ def report(db: Session, settings: Settings, agent: Agent, job_id: str, result: d
         "dry_run": f"Dry run: nothing was executed. {detail}",
         "refused": f"The agent refused ({result.get('reason') or 'no reason'}): {detail}",
         "timeout": f"The test was stopped: {detail}",
-        "failed": f"The test failed: {detail}",
+        "failed": f"The test failed: {detail}" if run.agent_pid else f"The program could not be started: {detail}",
         "completed": "",
     }
     run.status_reason = texts[status].strip()
