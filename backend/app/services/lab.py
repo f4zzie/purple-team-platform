@@ -17,7 +17,18 @@ from sqlalchemy.orm import Session
 
 from backend.app.config import Settings
 from backend.app.errors import Conflict, Forbidden, Invalid, NotFound
-from backend.app.models import Agent, AgentJob, Authorization, IngestToken, LabTarget, Run, new_id, now
+from backend.app.models import (
+    Agent,
+    AgentJob,
+    Authorization,
+    IngestToken,
+    LabTarget,
+    Run,
+    SimulationVersion,
+    User,
+    new_id,
+    now,
+)
 from backend.app.security import Signer, hash_token, new_token
 from backend.app.services import audit
 from backend.app.services.audit import SYSTEM, Actor
@@ -131,7 +142,9 @@ def revoke_authorization(db: Session, actor: Actor, auth_id: str) -> Authorizati
     return row
 
 
-def authorization_problem(row: Authorization | None, signer: Signer, hostname: str, technique: str) -> str | None:
+def authorization_problem(
+    db: Session, settings: Settings, run: Run, row: Authorization | None, signer: Signer, hostname: str, technique: str
+) -> str | None:
     """Why this authorisation does not allow the execution, or None."""
     if row is None:
         return "There is no such authorisation"
@@ -139,8 +152,26 @@ def authorization_problem(row: Authorization | None, signer: Signer, hostname: s
     if not signer.verify(row.payload.encode(), row.signature):
         return "The signature of the authorisation is not valid"
     signed = json.loads(row.payload)
+    # Authorize the immutable simulation version, never the editable display column.
+    issuer = signed.get("issued_by")
+    version = db.get(SimulationVersion, run.simulation_version_id)
+    if not issuer or signed.get("id") != row.id or version is None:
+        return "Missing or inconsistent approval identity"
+    if issuer.casefold() in {run.created_by.casefold(), version.created_by.casefold()}:
+        return "A different administrator must approve this execution"
     if row.revoked_at is not None:
         return "The authorisation was revoked"
+    officer = db.scalar(select(User).where(User.username == issuer))
+    if not officer or not officer.active or officer.role != "admin" or not settings.admits(issuer):
+        return "The approver is no longer an active project administrator"
+    initiator = db.scalar(select(User).where(User.username == run.created_by))
+    if (
+        not initiator
+        or not initiator.active
+        or initiator.role not in {"admin", "analyst"}
+        or not settings.admits(run.created_by)
+    ):
+        return "The initiator is no longer authorised"
     if not datetime.fromisoformat(signed["not_before"]) <= now() < datetime.fromisoformat(signed["expires_at"]):
         return "The authorisation is not valid at this time"
     if host_key(hostname) not in {host_key(t) for t in signed["targets"]}:
@@ -238,7 +269,7 @@ def start_agent_run(
         if not target.lab_confirmed:
             raise Forbidden("The target is not confirmed as a lab host")
         chosen = db.get(Authorization, authorization_id) if authorization_id else None
-        if problem := authorization_problem(chosen, signer, target.hostname, definition.technique):
+        if problem := authorization_problem(db, settings, run, chosen, signer, target.hostname, definition.technique):
             raise Forbidden(problem, code="not_authorized")
         run.authorization_id = authorization_id
     db.add(
@@ -285,7 +316,9 @@ def poll(db: Session, settings: Settings, signer: Signer, agent: Agent, hello: d
     if job.mode == "execute":
         row = db.get(Authorization, run.authorization_id) if run.authorization_id else None
         # Checked again: it may have been revoked or have expired while the job was waiting.
-        problem = authorization_problem(row, signer, agent.target.hostname, definition_of(db, run).technique)
+        problem = authorization_problem(
+            db, settings, run, row, signer, agent.target.hostname, definition_of(db, run).technique
+        )
         if not agent.target.active:
             problem = "The lab target was deactivated"
         if problem or row is None:
@@ -322,7 +355,9 @@ def acknowledge(db: Session, settings: Settings, signer: Signer, agent: Agent, j
     run = get(db, job.run_id)
     if job.mode == "execute" and job.status == "sent" and job.acknowledged_at is None:
         row = db.get(Authorization, run.authorization_id) if run.authorization_id else None
-        problem = authorization_problem(row, signer, agent.target.hostname, definition_of(db, run).technique)
+        problem = authorization_problem(
+            db, settings, run, row, signer, agent.target.hostname, definition_of(db, run).technique
+        )
         if not agent.target.active:
             problem = "The lab target was deactivated"
         if problem:

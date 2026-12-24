@@ -85,20 +85,20 @@ def push(
 
 
 @router.get("/telemetry/batches")
-def batches(_: Viewer, db: Db, limit: Limit = 50, offset: Offset = 0) -> dict[str, Any]:
+def batches(_: Analyst, db: Db, limit: Limit = 50, offset: Offset = 0) -> dict[str, Any]:
     query = select(IngestBatch).where(IngestBatch.channel != "synthetic").order_by(IngestBatch.at.desc())
     rows, total = page(db, query, limit, offset)
     return {"items": [pick(r[0], *_BATCH) for r in rows], "total": total}
 
 
 @router.get("/telemetry/sources")
-def sources(_: Viewer, db: Db) -> list[dict[str, Any]]:
+def sources(_: Analyst, db: Db) -> list[dict[str, Any]]:
     return telemetry.sources(db)
 
 
 @router.get("/events")
 def events(
-    _: Viewer,
+    actor: Viewer,
     db: Db,
     origin: AnyOrigin = "",
     host: Filter = "",
@@ -109,6 +109,8 @@ def events(
     offset: Offset = 0,
 ) -> dict[str, Any]:
     query = select(EventRow).order_by(EventRow.timestamp.desc(), EventRow.id)
+    if actor.role == "viewer":
+        query = query.where(EventRow.data_origin == "synthetic")
     if origin:
         query = query.where(EventRow.data_origin == origin)
     if host:
@@ -120,11 +122,11 @@ def events(
     if until:
         query = query.where(EventRow.timestamp <= until)
     rows, total = page(db, query, limit, offset)
-    return {"items": [event_row(r[0]) for r in rows], "total": total}
+    return {"items": [event_row(r[0], reveal=actor.role != "viewer") for r in rows], "total": total}
 
 
 @router.get("/events/{event_id}")
-def event(event_id: Annotated[str, Field(max_length=40)], _: Viewer, db: Db) -> dict[str, Any]:
+def event(event_id: Annotated[str, Field(max_length=40)], _: Analyst, db: Db) -> dict[str, Any]:
     row = db.get(EventRow, event_id)
     if row is None:
         raise NotFound("No such event")
@@ -133,7 +135,7 @@ def event(event_id: Annotated[str, Field(max_length=40)], _: Viewer, db: Db) -> 
 
 @router.get("/alerts")
 def alerts(
-    _: Viewer,
+    actor: Viewer,
     db: Db,
     origin: AnyOrigin = "",
     host: Filter = "",
@@ -142,6 +144,8 @@ def alerts(
     offset: Offset = 0,
 ) -> dict[str, Any]:
     query = select(AlertRow).order_by(AlertRow.timestamp.desc(), AlertRow.id)
+    if actor.role == "viewer":
+        query = query.where(AlertRow.data_origin == "synthetic")
     if origin:
         query = query.where(AlertRow.data_origin == origin)
     if host:
@@ -153,7 +157,7 @@ def alerts(
 
 
 @router.get("/alerts/{alert_id}")
-def alert(alert_id: Annotated[str, Field(max_length=40)], _: Viewer, db: Db) -> dict[str, Any]:
+def alert(alert_id: Annotated[str, Field(max_length=40)], _: Analyst, db: Db) -> dict[str, Any]:
     row = db.get(AlertRow, alert_id)
     if row is None:
         raise NotFound("No such alert")

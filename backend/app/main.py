@@ -22,6 +22,7 @@ from backend.app import __version__, errors, logs
 from backend.app.api import accounts, evidence, insight, labs, library, validation
 from backend.app.config import ROOT, Settings, get_settings
 from backend.app.db import Database
+from backend.app.models import WorkspaceBinding
 from backend.app.security import Signer
 from backend.app.services.jobs import Worker
 from backend.app.services.work import HANDLERS
@@ -100,6 +101,16 @@ def schema_problem(db: Database) -> str | None:
     )
 
 
+def bind_workspace(db: Database, settings: Settings) -> None:
+    """Fail closed before starting workers or serving requests, including on a concurrent bind."""
+    with db.sessions.begin() as session:
+        binding = session.get(WorkspaceBinding, 1)
+        if binding is None:
+            session.add(WorkspaceBinding(id=1, tenant=settings.tenant_id, project=settings.project_id))
+        elif (binding.tenant, binding.project) != (settings.tenant_id, settings.project_id):
+            raise RuntimeError("Database belongs to another tenant or project; use a separate database")
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     logs.configure(settings.log_level)
@@ -109,6 +120,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         if problem := schema_problem(db):
             raise RuntimeError(problem)
+        bind_workspace(db, settings)
         app.state.jobs.start()
         yield
         app.state.jobs.stop()

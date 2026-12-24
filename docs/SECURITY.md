@@ -34,7 +34,7 @@ What must be true before a test really runs:
 - **Audit log**: sign-ins and changes; database triggers refuse changes to it. An owner of the database can still remove the triggers.
 - **Logs** hold no request bodies, passwords or tokens.
 
-Uploaded telemetry can contain personal data and secrets from command lines. It is stored unchanged. Every signed-in user can read it.
+Uploaded telemetry can contain personal data and secrets from command lines. It is stored unchanged. Only analysts and administrators in the bound project can retrieve raw detail.
 
 ## Checks
 `make audit` runs bandit, pip-audit, npm audit, govulncheck and gitleaks; the latest results are in [TEST_REPORT.md](TEST_REPORT.md).
@@ -62,3 +62,45 @@ login. It only selects its own counter, so strangers cannot lock out somebody wh
 What remains: during a distributed attack on one name, its owner may have to wait up to a minute in a *new* browser.
 Users who share the address of an attacker wait as well, if their browser is new. `ptp unlock NAME` on the host ends the
 waits of a name. IPv6 addresses count per /64 network.
+
+## Deployment boundary and sensitive reads (migration 0007)
+
+Run a distinct instance, database, hostname, signing secret and sensor source per
+tenant and project. No shared tables, cross-project tokens or client-side scope
+switching. Before starting, set PTP_TENANT_ID and PTP_PROJECT_ID to stable
+lowercase identifiers (defaults: local and default). The first startup claims
+the migrated database. A different pair then fails startup before workers run.
+Do not point a new scope at a legacy database with mixed records. Split and
+review it offline; do not downgrade to remove the binding.
+
+Local accounts belong to that project only. Review them before upgrading.
+Optionally narrow access further with PTP_PROJECT_MEMBERS (comma-separated
+local usernames; an empty list denies everyone). This server-side check also
+applies to existing sessions, reports, downloads, searches and administrators.
+Agent and ingest identities are local to that project's database, not users.
+Project headers never select a database. A mismatched selector is refused.
+
+Viewers get derived results, not raw event/alert detail. Event list and run
+summaries omit raw command text for viewers. Other derived data, including
+hostnames, verdict explanations, reports and suggestions, may still be sensitive.
+Do not admit users who may not see those results. Sanitize before ingest.
+Selected successful evidence and report reads produce evidence.read audit
+entries with the route template, actor, request ID and scope, not query values.
+No automatic retention or shared-database row-level tenancy is provided.
+
+## Two-account execution policy
+
+For real execution the signed issuer cannot be the simulation version author
+or initiator. The author may initiate after independent approval. The server
+rechecks the signed issuer, account state, role, scope, time window and revocation
+on queue, delivery and first acknowledgement. No administrator exemption.
+Already running work is not cancelled. Account administrators and the database
+operator remain trusted; separate credentials and independent human custody
+are required. The software cannot establish that two accounts mean two people.
+
+Viewers cannot open lab run details or export lab runs in any format.
+The run, suggestion, event, alert and verdict queries for viewers filter to
+synthetic records before counting and pagination. Sources and batches require
+analyst privileges. Overview metrics and coverage remain project-level data.
+The credentials of an approver or initiator must still represent an active,
+admitted account with the required role at dispatch and first acknowledgement.

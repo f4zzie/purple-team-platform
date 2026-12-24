@@ -34,6 +34,8 @@ ADMIN = {
     ("POST", "/api/v1/ingest-tokens"), ("POST", "/api/v1/ingest-tokens/{token_id}/revoke"),
 }  # fmt: skip
 ANALYST = {
+    ("GET", "/api/v1/telemetry/batches"), ("GET", "/api/v1/telemetry/sources"),
+    ("GET", "/api/v1/events/{event_id}"), ("GET", "/api/v1/alerts/{alert_id}"),
     ("POST", "/api/v1/simulations"), ("POST", "/api/v1/simulations/validate"),
     ("POST", "/api/v1/simulations/{sim_id}/archive"), ("GET", "/api/v1/atomics/{guid}/template"),
     ("POST", "/api/v1/rules"), ("POST", "/api/v1/rules/validate"), ("POST", "/api/v1/rules/test"),

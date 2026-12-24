@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from backend.app.api.common import AwareDatetime, Body, Filter, Limit, Note, Offset, Origin, Title, Uuid, page, pick
 from backend.app.api.library import SimId
 from backend.app.deps import Analyst, Config, Db, Sign, Viewer
-from backend.app.errors import Conflict
+from backend.app.errors import Conflict, NotFound
 from backend.app.models import (
     AlertRow,
     Campaign,
@@ -120,7 +120,7 @@ def _run_answer(db: Db, run: Run, job: Job | None = None) -> dict[str, Any]:
 
 @router.get("/runs")
 def list_runs(
-    _: Viewer,
+    actor: Viewer,
     db: Db,
     settings: Config,
     origin: Literal["", "synthetic", "lab"] = "",
@@ -131,6 +131,8 @@ def list_runs(
 ) -> dict[str, Any]:
     runs.expire_jobs(db, settings)
     query = select(Run, Simulation.name).join(Simulation).order_by(Run.created_at.desc(), Run.id)
+    if actor.role == "viewer":
+        query = query.where(Run.data_origin == "synthetic")
     if origin:
         query = query.where(Run.data_origin == origin)
     if simulation_id:
@@ -163,9 +165,11 @@ def agent_run(body: AgentRunBody, actor: Analyst, db: Db, settings: Config, sign
 
 
 @router.get("/runs/{run_id}")
-def get_run(run_id: Uuid, _: Viewer, db: Db, settings: Config) -> dict[str, Any]:
+def get_run(run_id: Uuid, actor: Viewer, db: Db, settings: Config) -> dict[str, Any]:
     runs.expire_jobs(db, settings)
     run = runs.get(db, run_id)
+    if actor.role == "viewer" and run.data_origin != "synthetic":
+        raise NotFound("No such run")
     definition = runs.definition_of(db, run)
     events = db.execute(
         select(EventRow, RunEvent)
@@ -200,15 +204,18 @@ def get_run(run_id: Uuid, _: Viewer, db: Db, settings: Config) -> dict[str, Any]
         "steps": [pick(s, "at", "name", "status", "detail") for s in steps],
         "verdicts": [verdict_row(v) | v.detail for v in verdicts],
         "events_total": total,
-        "events": [event_row(e) | pick(link, "method", "confidence", "outside_window") for e, link in events],
+        "events": [
+            event_row(e, reveal=actor.role != "viewer") | pick(link, "method", "confidence", "outside_window")
+            for e, link in events
+        ],
         "alerts": [pick(a, *ALERT) | {"role": role} for a, role in alerts],
         "suggestions": [pick(s, *_SUGGESTION) for s in suggestions],
     }
 
 
-def event_row(e: EventRow) -> dict[str, Any]:
+def event_row(e: EventRow, *, reveal: bool = True) -> dict[str, Any]:
     return pick(e, "id", "data_origin", "timestamp", "ingested_at", "host", "source", "service", "categories") | {
-        "summary": rules.event_summary(telemetry.to_event(e))
+        "summary": rules.event_summary(telemetry.to_event(e)) if reveal else "Restricted"
     }
 
 
@@ -322,7 +329,7 @@ def rerun(campaign_id: Uuid, body: RerunBody, actor: Analyst, db: Db) -> dict[st
 
 @router.get("/verdicts")
 def verdicts(
-    _: Viewer,
+    actor: Viewer,
     db: Db,
     origin: Origin = "synthetic",
     verdict: VerdictName = "",
@@ -337,6 +344,8 @@ def verdicts(
         .where(Run.data_origin == origin)
         .order_by(Run.started_at.desc(), VerdictRow.id)
     )
+    if actor.role == "viewer":
+        query = query.where(Run.data_origin == "synthetic")
     if verdict:
         query = query.where(VerdictRow.verdict == verdict)
     if technique:
@@ -351,7 +360,7 @@ def verdicts(
 
 @router.get("/suggestions")
 def suggestions(
-    _: Viewer,
+    actor: Viewer,
     db: Db,
     status: Literal["", "open", "accepted", "dismissed"] = "open",
     kind: Literal[
@@ -366,6 +375,8 @@ def suggestions(
         .join(Simulation, Simulation.id == Run.simulation_id)
         .order_by(SuggestionRow.created_at.desc(), SuggestionRow.run_id, SuggestionRow.position)
     )
+    if actor.role == "viewer":
+        query = query.where(Run.data_origin == "synthetic")
     if status:
         query = query.where(SuggestionRow.status == status)
     if kind:

@@ -15,7 +15,7 @@ from backend.app.db import Database
 from backend.app.errors import Forbidden, Unauthenticated
 from backend.app.models import Agent, IngestToken, UserSession, now
 from backend.app.security import Signer, hash_token
-from backend.app.services import auth
+from backend.app.services import audit, auth
 from backend.app.services.audit import Actor
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -26,6 +26,11 @@ def get_config(request: Request) -> Settings:
 
 
 def get_db(request: Request) -> Iterator[Session]:
+    settings = get_config(request)
+    for key, expected in (("tenant", settings.tenant_id), ("project", settings.project_id)):
+        supplied = request.headers.getlist(f"x-{key}-id") + request.query_params.getlist(f"{key}_id")
+        if any(value != expected for value in supplied):
+            raise Forbidden("Outside this workspace", code="wrong_workspace")
     yield from cast(Database, request.app.state.db).session()
 
 
@@ -57,6 +62,8 @@ def current_session(request: Request, db: Db, settings: Config) -> UserSession:
     session = auth.find_session(db, settings, request.cookies.get(cookie_name(settings)))
     if session is None:
         raise Unauthenticated("Please sign in")
+    if not settings.admits(session.user.username):
+        raise Forbidden("No project membership", code="not_member")
     if request.method not in SAFE_METHODS:
         sent = request.headers.get("x-csrf-token", "")
         if not secrets.compare_digest(sent.encode(), session.csrf_token.encode()):
@@ -67,12 +74,30 @@ def current_session(request: Request, db: Db, settings: Config) -> UserSession:
 CurrentSession = Annotated[UserSession, Depends(current_session)]
 
 
-def _require(role: str) -> Callable[[Request, UserSession], Actor]:
-    def check(request: Request, session: CurrentSession) -> Actor:
+def _require(role: str) -> Callable[[Request, UserSession, Session, Settings], Actor]:
+    def check(request: Request, session: CurrentSession, db: Db, settings: Config) -> Actor:
         user = session.user
         if auth.ROLES.index(user.role) < auth.ROLES.index(role):
             raise Forbidden(f"This needs the role '{role}'")
-        return Actor(user.username, user.id, user.role, client_ip(request))
+        actor = Actor(user.username, user.id, user.role, client_ip(request))
+        path = "/api/v1" + request.scope["route"].path.removeprefix("/api/v1")
+        if request.method == "GET" and path.startswith(
+            (
+                "/api/v1/events",
+                "/api/v1/alerts",
+                "/api/v1/runs",
+                "/api/v1/telemetry/",
+                "/api/v1/reports/",
+                "/api/v1/attack/navigator",
+                "/api/v1/verdicts",
+                "/api/v1/suggestions",
+            )
+        ):
+            # Never store raw content, query/filter values or arbitrary caller-controlled paths.
+            audit.record(
+                db, actor, "evidence.read", "route", path, tenant=settings.tenant_id, project=settings.project_id
+            )
+        return actor
 
     check.__name__ = f"require_{role}"
     return check

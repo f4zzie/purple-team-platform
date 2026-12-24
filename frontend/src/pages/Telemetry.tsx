@@ -12,16 +12,17 @@ const LIMIT = 50;
 
 export function Telemetry() {
   useTitle("Telemetry");
-  const [tab, setTab] = useParam("tab", "sources");
   const analyst = useRole("analyst");
+  const [tab, setTab] = useParam("tab", analyst ? "sources" : "events");
   return (
     <>
       <PageHead title="Telemetry" lead="What arrived, from where, and when it was last seen."><OriginSwitch /></PageHead>
-      <Tabs tabs={[["sources", "Sources"], ["events", "Events"], ["alerts", "Alerts"], ["batches", "Imports"], ...(analyst ? [["upload", "Upload"], ["wazuh", "Wazuh"]] as const : [])]} active={tab} onChange={setTab} />
-      {tab === "sources" && <Sources />}
+      {!analyst && <p>Lab telemetry and raw records require an analyst or administrator.</p>}
+      <Tabs tabs={[...(analyst ? [["sources", "Sources"]] as const : []), ["events", "Events"], ["alerts", "Alerts"], ...(analyst ? [["batches", "Imports"], ["upload", "Upload"], ["wazuh", "Wazuh"]] as const : [])]} active={tab} onChange={setTab} />
+      {tab === "sources" && analyst && <Sources />}
       {tab === "events" && <Events />}
       {tab === "alerts" && <Alerts />}
-      {tab === "batches" && <Batches />}
+      {tab === "batches" && analyst && <Batches />}
       {tab === "upload" && analyst && <Upload />}
       {tab === "wazuh" && analyst && <Wazuh />}
     </>

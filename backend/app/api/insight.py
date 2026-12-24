@@ -12,6 +12,7 @@ from backend.app import __version__
 from backend.app.api.common import Body, Origin, Title, Uuid, pick
 from backend.app.api.validation import run_row
 from backend.app.deps import Analyst, Config, Db, Viewer
+from backend.app.errors import NotFound
 from backend.app.models import (
     AlertRow,
     Campaign,
@@ -155,7 +156,9 @@ def compare_snapshots(
 
 
 @router.get("/reports/run/{run_id}")
-def run_report(run_id: Uuid, _: Viewer, db: Db, format: Format = "html", download: bool = False) -> Response:
+def run_report(run_id: Uuid, actor: Viewer, db: Db, format: Format = "html", download: bool = False) -> Response:
+    if actor.role == "viewer" and runs.get(db, run_id).data_origin != "synthetic":
+        raise NotFound("No such run")
     return reports.render(reports.run_report(db, run_id), format, download)
 
 

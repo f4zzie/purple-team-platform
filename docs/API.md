@@ -55,7 +55,7 @@ The answer is the run with its verdict, here `TELEMETRY_MISSING`, and the eviden
 | POST | `/agents` | admin | name*, target_id* |
 | POST | `/agents/{agent_id}/revoke` | admin |  |
 | GET | `/alerts` | viewer | origin, host, q, limit, offset |
-| GET | `/alerts/{alert_id}` | viewer |  |
+| GET | `/alerts/{alert_id}` | analyst |  |
 | GET | `/atomics` | viewer | q, technique, platform, limit, offset |
 | POST | `/atomics/import` | admin | technique, source, commit |
 | GET | `/atomics/{guid}/template` | analyst |  |
@@ -78,7 +78,7 @@ The answer is the run with its verdict, here `TELEMETRY_MISSING`, and the eviden
 | GET | `/campaigns/{campaign_id}` | viewer |  |
 | POST | `/campaigns/{campaign_id}/rerun` | analyst | name |
 | GET | `/events` | viewer | origin, host, feed, since, until, limit, offset |
-| GET | `/events/{event_id}` | viewer |  |
+| GET | `/events/{event_id}` | analyst |  |
 | GET | `/health` | public |  |
 | GET | `/ingest-tokens` | admin |  |
 | POST | `/ingest-tokens` | admin | name* |
@@ -120,10 +120,10 @@ The answer is the run with its verdict, here `TELEMETRY_MISSING`, and the eviden
 | GET | `/targets` | viewer |  |
 | POST | `/targets` | admin | hostname*, platform*, description, lab_confirmed |
 | PATCH | `/targets/{target_id}` | admin | active* |
-| GET | `/telemetry/batches` | viewer | limit, offset |
+| GET | `/telemetry/batches` | analyst | limit, offset |
 | POST | `/telemetry/ingest` | ingest token | parser, mapping, host |
 | GET | `/telemetry/parsers` | viewer |  |
-| GET | `/telemetry/sources` | viewer |  |
+| GET | `/telemetry/sources` | analyst |  |
 | POST | `/telemetry/upload` | analyst | content*, parser, mapping, host, label |
 | GET | `/users` | admin |  |
 | POST | `/users` | admin | username*, password*, role* |

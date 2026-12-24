@@ -82,6 +82,9 @@ class Lab:
         self.http = httpx.Client(base_url=url + "/api/v1", timeout=20)
         login = self.http.post("/auth/login", json={"username": "admin1", "password": PASSWORD})
         self.http.headers["X-CSRF-Token"] = login.raise_for_status().json()["csrf_token"]
+        self.initiator = httpx.Client(base_url=url + "/api/v1", timeout=20)
+        login = self.initiator.post("/auth/login", json={"username": "analyst1", "password": PASSWORD})
+        self.initiator.headers["X-CSRF-Token"] = login.raise_for_status().json()["csrf_token"]
         self.post("/simulations", source=SIMULATION)
         self.target = self.post("/targets", hostname=HOST, platform="linux", lab_confirmed=True)["id"]
         agent = self.post("/agents", name="real", target_id=self.target)
@@ -110,7 +113,8 @@ class Lab:
         path.chmod(0o600)
 
     def post(self, path: str, **body: Any) -> dict[str, Any]:
-        answer = self.http.post(path, json=body)
+        client = self.initiator if path in {"/runs/agent", "/simulations"} else self.http
+        answer = client.post(path, json=body)
         assert answer.is_success, answer.text
         return answer.json() if answer.content else {}  # type: ignore[no-any-return]
 
@@ -188,6 +192,7 @@ def lab(url: str, tmp_path: Path, binary: Path) -> Iterator[Lab]:
     lab = Lab(url, directory, binary)
     yield lab
     lab.http.close()
+    lab.initiator.close()
 
 
 def test_dry_run_and_local_switch(lab: Lab) -> None:

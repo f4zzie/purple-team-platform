@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from backend.app.api.common import AwareDatetime, Body, Filter, Limit, Offset, Uuid, page, pick
 from backend.app.deps import Admin, Config, CurrentSession, Db, Viewer, client_ip, cookie_name, device_cookie_name
+from backend.app.errors import Forbidden
 from backend.app.models import AuditEntry, User, UserSession
 from backend.app.security import DEVICE_DAYS
 from backend.app.services import audit, auth
@@ -56,6 +57,8 @@ def login(body: Login, request: Request, response: Response, db: Db, settings: C
         request.cookies.get(name),
         request.cookies.get(device_name),
     )
+    if not settings.admits(session.user.username):
+        raise Forbidden("No project membership", code="not_member")
     response.set_cookie(
         device_name,
         device,

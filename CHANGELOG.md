@@ -7,7 +7,9 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
 The version number was lowered on purpose: "1.0.0" promised a maturity that the project does not have.
 
 ### Read this before the update
-- Back up the database, then run `uv run ptp migrate`. Four migrations follow (`0003` to `0006`); the server refuses to start before that.
+- Before first startup, assign the tenant and project and review local accounts; the database binds to that pair. See docs/SECURITY.md.
+- Raw event and alert detail now requires analyst or admin. Execution requires independent approval; old self-approved jobs are withheld at dispatch.
+- Back up the database, then run `uv run ptp migrate`. Five migrations follow (`0003` to `0007`); the server refuses to start before that.
 - Update the server before the lab agents. Agents of version 1.0 work with the new server, agents of version 1.1 not with an old one.
 - Lab agents need a server secret of their own. With the development secret, registration, jobs and polls are refused. After a change of the secret, register the agents again.
 - Stored verdicts are lowered where the evidence was weak. `ptp reevaluate` judges stored runs again with the present rules of evidence.

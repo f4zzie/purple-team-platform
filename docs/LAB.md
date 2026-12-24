@@ -15,13 +15,21 @@ flowchart LR
     I -->|lookup| P
 ```
 
+## Independent approval required
+
+Historical runs below predate the separation check. The runner no longer issues
+its own permit. A separate human administrator must independently review the
+isolated lab and issue a short-lived authorization covering the intended scope.
+Supply its ID as APPROVAL_ID. Without it the runner stops before queuing work.
+Do not share either account or automate the approver.
+
 ## Run it
 
 Needs Docker, KVM (`/dev/kvm`), about 3.2 GB of memory or swap and 10 GB of disk space. The first start downloads about 3 GB.
 
 ```sh
 uv run python lab/run.py up --indexer
-uv run python lab/run.py run
+uv run python lab/run.py run --approval "$APPROVAL_ID"
 uv run python lab/run.py down
 ```
 
