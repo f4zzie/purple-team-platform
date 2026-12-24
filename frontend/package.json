@@ -1,7 +1,7 @@
 {
   "name": "purple-team-platform-ui",
   "private": true,
-  "version": "1.0.0",
+  "version": "0.2.0-dev.1",
   "type": "module",
   "license": "Apache-2.0",
   "scripts": {

@@ -12,12 +12,15 @@ make run
 `seed-demo` enables the 51 shipped SigmaHQ rules and runs 24 simulations. Twelve of them carry an injected fault, so that every verdict occurs that needs no real agent. It prints:
 
 ```
-  DETECTED: 13
+  DETECTED: 10
   DETECTED_LATE: 1
+  EXECUTION_FAILED: 1
   MISSED_ALERT_NOT_RAISED: 1
   MISSED_NO_RULE: 5
   MISSED_RULE_FAILED: 1
   NOT_EXECUTED: 1
+  POSSIBLY_DETECTED: 1
+  PREVENTED: 1
   TELEMETRY_MISSING: 1
   TELEMETRY_PARTIAL: 1
 ```

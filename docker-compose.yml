@@ -4,18 +4,28 @@ name: purple-team-platform
 
 services:
   db:
-    image: postgres:18
+    image: postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
     environment:
       POSTGRES_USER: ptp
       POSTGRES_DB: ptp
       POSTGRES_PASSWORD: ${PTP_POSTGRES_PASSWORD:?set PTP_POSTGRES_PASSWORD in .env}
-    ports: ["127.0.0.1:5441:5432"]
+    ports: ["127.0.0.1:${PTP_POSTGRES_PORT:-5441}:5432"]
     volumes: ["db:/var/lib/postgresql"]
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "ptp", "-d", "ptp"]
       interval: 3s
       timeout: 3s
       retries: 20
+    read_only: true
+    tmpfs: [/tmp, /var/run/postgresql]
+    cap_drop: [ALL]
+    # The entry point prepares the volume as root and then changes to the user "postgres" for good.
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${PTP_POSTGRES_MEMORY:-1g}
+    cpus: 2
+    pids_limit: 200
+    shm_size: 128m
     restart: unless-stopped
 
   app:
@@ -27,13 +37,17 @@ services:
       # Inside the container only; the port below is published on 127.0.0.1.
       PTP_HOST: 0.0.0.0
       PTP_PORT: "8101"
-    ports: ["127.0.0.1:8101:8101"]
+    ports: ["127.0.0.1:${PTP_PUBLISHED_PORT:-8101}:8101"]
     depends_on:
       db: { condition: service_healthy }
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    # Raise this together with PTP_EVENT_LOAD_LIMIT.
+    mem_limit: ${PTP_APP_MEMORY:-1g}
+    cpus: 2
+    pids_limit: 200
     restart: unless-stopped
 
 volumes:

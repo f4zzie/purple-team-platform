@@ -1,6 +1,6 @@
 [project]
 name = "purple-team-platform"
-version = "1.0.0"
+version = "0.2.0.dev1"
 description = "Validates whether lab behaviour was logged, detected, how fast and how well, and which link in the chain broke."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"

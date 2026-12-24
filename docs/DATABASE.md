@@ -32,4 +32,4 @@ SQLite by default, PostgreSQL by setting `PTP_DATABASE_URL`. Both use the same m
 | `suggestions` | Drafts, their validation and the decision |
 | `coverage_snapshots` | State of every technique at a point in time |
 
-Times are stored in UTC. There is no automatic deletion: events, alerts and the audit log grow until you remove the data. Back up SQLite with `sqlite3 data/ptp.db ".backup copy.db"`, PostgreSQL with `pg_dump`.
+Times are stored in UTC. There is no automatic deletion: events, alerts and the audit log grow until you remove the data. [OPERATIONS.md](OPERATIONS.md) covers backup, restore and updates.

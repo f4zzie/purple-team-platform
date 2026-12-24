@@ -876,7 +876,7 @@ wheels = [
 
 [[package]]
 name = "purple-team-platform"
-version = "1.0.0"
+version = "0.2.0.dev1"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
