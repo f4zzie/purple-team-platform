@@ -30,25 +30,47 @@ Dependencies point one way: `api` to `services` to `engine`.
    | process ancestry | 0.9 or 0.8 | Descendant of such a process, by GUID or by PID |
    | host window | 0.5 | Right host and time, nothing more |
 
+   Only links of 0.8 and more can confirm a detection. Weaker ones are shown and named, but never counted.
+
    Once a run has a marker or an agent PID, evidence about processes must be linked by more than host and time. Records with another run's marker are never used. A measured clock error of the host is subtracted first.
 3. **Check telemetry.** Each expectation is `satisfied`, `too_few`, `absent` (the source delivers, but not this event; the closest event and its differences are shown) or `feed_silent` (the source delivered nothing).
-4. **Judge.** In this order, the first broken link decides:
+4. **Establish what happened.** The outcome of the execution is stored apart from the verdict:
+
+   | Execution | Meaning |
+   |---|---|
+   | `EXECUTED` | The program ran and ended without an error |
+   | `EXECUTION_FAILED` | It started, but ended with an error or ran out of time |
+   | `PREVENTED` | A security control recorded that it blocked this very program |
+   | `NOT_EXECUTED` | It never started: refused, dry run, expired, or no such program |
+   | `UNKNOWN` | The agent took the job but never reported a result |
+
+   An exit code alone is never prevention. `PREVENTED` needs a block record of a control (Defender, AppLocker, WDAC, Sysmon 27/28, fapolicyd, AppArmor, SELinux, or an ECS event of type `denied`) that a strong link ties to the run. Records of audit mode do not count. A block that cannot be tied to the run is shown as a finding and changes nothing.
+5. **Judge.** In this order, the first broken link decides:
 
    ```
-   run failed ............................... NOT_EXECUTED
+   result lost .............................. INSUFFICIENT_EVIDENCE
+   program never started .................... NOT_EXECUTED
+   blocked by a control, with proof ......... PREVENTED
+   program failed, traces incomplete ........ EXECUTION_FAILED
    every required source silent ............. TELEMETRY_MISSING
    required events absent, source delivers ... TELEMETRY_PARTIAL
-   matching alert in time ................... DETECTED
-   matching alert too late .................. DETECTED_LATE
+   alert with a strong link, in time ........ DETECTED
+   alert with a strong link, too late ....... DETECTED_LATE
+   fitting alert, weak link or too early .... POSSIBLY_DETECTED
    an enabled rule matches the events ....... MISSED_ALERT_NOT_RAISED
    a relevant enabled rule does not match ... MISSED_RULE_FAILED
    otherwise ................................ MISSED_NO_RULE
    ```
 
+   A program that failed but left all expected traces is judged like any other and carries the flag `EXECUTION_FAILED`: the behaviour did take place. An alert that is older than the event it should be about (negative latency) never confirms anything.
+
    `TELEMETRY_PARTIAL` also covers the case that no expected event is there although a source delivered others: that points at a filter, not at a dead source. The summary states how many expectations were met.
 
    The rules are those that were enabled when the run started, in the versions of that time. So a later evaluation of an old run stays comparable. A miss that is judged before the time limit has passed carries the flag "provisional".
-5. **Suggest.** See below.
+6. **Suggest.** See below.
+
+### Conclusion
+Reports, exports and the API add a coarser `conclusion` to each verdict: `PREVENTED`, `DETECTED` (also late), `POSSIBLY_DETECTED`, `NOT_DETECTED` (the three `MISSED_*`), `INSUFFICIENT_EVIDENCE` (also both `TELEMETRY_*`), `EXECUTION_FAILED`, `NOT_EXECUTED`.
 
 ### Alert quality
 0 to 100 points, only for detections:
@@ -63,7 +85,9 @@ Dependencies point one way: `api` to `services` to `engine`.
 Duplicates (same rule, host and entity) and incorrect alerts are listed separately and do not change the verdict.
 
 ### Figures
-Detection rate = (detected + late) / judged. Expectations without complete telemetry or execution are not in the denominator; they are shown beside it. The overview counts the latest verdict of each expectation, so repeating a run does not shift the rate. Synthetic and lab data never share a figure.
+Detection rate = (detected + late) / judged. Possible detections are in the denominator but not in the numerator, so the rate is a lower bound. Expectations without complete telemetry or execution, and prevented ones, are not in the denominator; they are shown beside it. Time to alert and alert quality are averaged over confirmed detections only.
+
+ATT&CK coverage follows the same rule: `validated_detected` needs a confirmed detection. A technique with nothing but weak evidence is `possibly_detected`, one that a control stopped is `validated_prevented`. The overview counts the latest verdict of each expectation, so repeating a run does not shift the rate. Synthetic and lab data never share a figure.
 
 ## Sigma
 pySigma parses the YAML; validation, compilation and evaluation are our own. Supported: selections as maps and lists, keywords, `and`, `or`, `not`, parentheses, `1 of`, `any of`, `all of`, wildcards and escaping, `null`, and the modifiers `contains`, `startswith`, `endswith`, `all`, `cased`, `re` (with `i`, `m`, `s`), `cidr`, `base64`, `base64offset`, `utf16` and its variants, `windash`, `exists`, `fieldref`, `lt`, `lte`, `gt`, `gte`. Regular expressions run on RE2, whose run time is linear.

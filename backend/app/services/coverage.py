@@ -12,11 +12,11 @@ from backend.app.services.audit import Actor
 from engine import attack
 from engine import coverage as engine
 from engine.coverage import LatestVerdict, TechniqueCoverage
-from engine.verdicts import Verdict
+from engine.verdicts import NO_STATEMENT, Verdict
 
 
 def latest_verdicts(db: Session, origin: str) -> list[VerdictRow]:
-    """The newest verdict of each expectation. Runs that never executed do not hide an older result."""
+    """The newest verdict of each expectation. Runs without a statement do not hide an older result."""
     rank = (
         func.row_number()
         .over(
@@ -28,7 +28,7 @@ def latest_verdicts(db: Session, origin: str) -> list[VerdictRow]:
     ranked = (
         select(VerdictRow.id, rank)
         .join(Run, Run.id == VerdictRow.run_id)
-        .where(Run.data_origin == origin, VerdictRow.verdict != Verdict.NOT_EXECUTED.value)
+        .where(Run.data_origin == origin, VerdictRow.verdict.not_in([v.value for v in NO_STATEMENT]))
         .subquery()
     )
     query = select(VerdictRow).join(ranked, ranked.c.id == VerdictRow.id).where(ranked.c.rank == 1)

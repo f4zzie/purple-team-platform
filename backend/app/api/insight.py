@@ -74,7 +74,9 @@ def overview(_: Viewer, db: Db, settings: Config, origin: Origin = "synthetic") 
         .group_by(SuggestionRow.kind)
     )
     order = {v.value: i for i, v in enumerate(SEVERITY_ORDER)}
-    gaps = sorted((v for v in latest if v.verdict != "DETECTED"), key=lambda v: (order[v.verdict], v.technique))
+    gaps = sorted(
+        (v for v in latest if v.verdict not in ("DETECTED", "PREVENTED")), key=lambda v: (order[v.verdict], v.technique)
+    )
     return {
         "metrics": campaigns.metrics(latest),
         "coverage": engine_coverage.summary(coverage.current(db, origin)),

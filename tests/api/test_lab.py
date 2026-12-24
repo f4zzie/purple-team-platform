@@ -212,6 +212,37 @@ def test_unanswered_jobs_expire(analyst: TestClient, agent: FakeAgent, db: Any) 
     assert (done["status"], done["verdict"]) == ("expired", "NOT_EXECUTED")
 
 
+def test_a_lost_result_is_not_called_not_executed(
+    admin: TestClient, analyst: TestClient, agent: FakeAgent, db: Any
+) -> None:
+    """The job was handed over, so the test may well have run."""
+    run = ok(queue(analyst, agent, "execute", authorize(admin, agent)["id"]), 201)
+    agent.job()
+    job = db.scalars(select(AgentJob)).one()
+    job.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    db.commit()
+    done = ok(analyst.get(f"/api/v1/runs/{run['id']}"))
+    assert (done["status"], done["execution"], done["verdict"]) == ("no_result", "UNKNOWN", "INSUFFICIENT_EVIDENCE")
+
+
+@pytest.mark.parametrize(
+    ("result", "execution", "verdict"),
+    [
+        ({"status": "failed", "exit_code": 1, "pid": 4711}, "EXECUTION_FAILED", "EXECUTION_FAILED"),
+        ({"status": "timeout", "pid": 4711}, "EXECUTION_FAILED", "EXECUTION_FAILED"),
+        ({"status": "failed", "detail": "permission denied"}, "NOT_EXECUTED", "NOT_EXECUTED"),
+        ({"status": "refused", "reason": "out_of_scope"}, "NOT_EXECUTED", "NOT_EXECUTED"),
+    ],
+)
+def test_the_outcome_of_the_program_decides_what_can_be_said(
+    admin: TestClient, analyst: TestClient, agent: FakeAgent, result: dict[str, Any], execution: str, verdict: str
+) -> None:
+    run = ok(queue(analyst, agent, "execute", authorize(admin, agent)["id"]), 201)
+    assert agent.report(agent.job()["job_id"], **result).status_code == 204
+    done = ok(analyst.get(f"/api/v1/runs/{run['id']}"))
+    assert (done["execution"], done["verdict"]) == (execution, verdict)
+
+
 def test_a_wrong_agent_clock_is_measured(analyst: TestClient, agent: FakeAgent) -> None:
     run = ok(queue(analyst, agent), 201)
     job = agent.job()

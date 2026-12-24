@@ -12,10 +12,11 @@ from typing import Any
 from engine.events import Event, parse_time
 from engine.normalize.base import MAX_RECORDS, ParseError, ParseResult, basename, clean, fingerprint, to_int
 
-VERSION = "1.0"
+VERSION = "1.1"
 
 _HEAD = re.compile(r"^(?:node=(?P<node>\S+) )?type=(?P<type>\S+) msg=audit\((?P<time>\d+\.\d+):(?P<serial>\d+)\):\s*")
 _PAIR = re.compile(r"""([A-Za-z0-9_\-]+)=("[^"]*"|'[^']*'|\S*)""")
+_AVC = re.compile(r"avc:\s+(denied|granted)\s+\{([^{}]*)\}")
 _HEX = re.compile(r"(?:[0-9A-F]{2})+")
 
 
@@ -57,8 +58,8 @@ def parse(text: str, *, host: str | None = None) -> ParseResult:
             "process.executable": exe,
             "process.name": basename(exe),
             "process.command_line": " ".join(args) if is_exec else None,
-            "process.pid": to_int(shared.get("pid")),
-            "process.parent.pid": to_int(shared.get("ppid")),
+            "process.pid": to_int(shared.get("pid", fields.get("pid"))),
+            "process.parent.pid": to_int(shared.get("ppid", fields.get("ppid"))),
             "process.working_directory": shared.get("cwd"),
             "user.id": shared.get("auid"),
             "file.path": fields.get("name") if fields["type"] == "PATH" else None,
@@ -93,6 +94,8 @@ def _pairs(body: str, record_type: str) -> dict[str, Any]:
             fields[key] = bytes.fromhex(value).decode("utf-8", "replace").replace("\x00", " ")
         else:
             fields[key] = value
+    if avc := _AVC.search(body):  # SELinux writes its decision outside the key=value scheme
+        fields["avc"], fields["perms"] = avc[1], avc[2].strip()
     return fields
 
 

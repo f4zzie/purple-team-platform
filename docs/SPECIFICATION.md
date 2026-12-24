@@ -43,6 +43,8 @@ Sigma semantics (mitigate: conformance tests against real SigmaHQ rules and diff
 ## As built
 Where the product differs from the text above, or makes it more exact:
 
+- The verdict model has four more verdicts: `PREVENTED`, `POSSIBLY_DETECTED`, `EXECUTION_FAILED` and `INSUFFICIENT_EVIDENCE`. The outcome of the execution is stored apart from the verdict. [ARCHITECTURE.md](ARCHITECTURE.md) has the exact rules.
+- The demo campaign yields every verdict except `INSUFFICIENT_EVIDENCE`, which means that a lab agent never reported back.
 - `TELEMETRY_PARTIAL` also stands for "no expected event at all, although the source delivered others". `TELEMETRY_MISSING` is reserved for sources that delivered nothing. A filter and a dead source need different repairs.
 - A third executor, `manual`, records what a person did on a lab host: start, marker, finish, then import or fetch the telemetry.
 - Campaigns consist of synthetic runs only. Runs through the agent and manual runs are single runs.

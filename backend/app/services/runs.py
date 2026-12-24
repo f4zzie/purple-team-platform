@@ -34,11 +34,11 @@ from engine.scenarios import generator
 from engine.scenarios.generator import FailureModes
 from engine.simulations.model import SimulationDefinition
 from engine.suggestions import suggest
-from engine.verdicts import RunEvaluation, RunFacts, evaluate
+from engine.verdicts import Execution, RunEvaluation, RunFacts, evaluate
 
 ACTIVE = ("queued", "sent", "running")
-# The run took place and can be judged. `failed` and `timeout` mean the test did not do its work.
-EXECUTED = ("completed",)
+# The program was to be started for real, so the host may hold evidence about it.
+ATTEMPTED = ("completed", "failed", "timeout")
 
 
 class SyntheticOptions(BaseModel):
@@ -55,6 +55,9 @@ class SyntheticOptions(BaseModel):
     noise: int = Field(default=12, ge=0, le=500)
     clock_skew_seconds: float = Field(default=0, ge=-86_400, le=86_400)
     fail_execution: bool = False
+    program_error: bool = False
+    blocked: bool = False
+    bare_alerts: bool = False
 
     def modes(self) -> FailureModes:
         return FailureModes(**{**self.model_dump(), "drop_feeds": tuple(self.drop_feeds)})
@@ -132,6 +135,8 @@ def run_synthetic(
     )
     if definition.synthetic is None:
         raise Invalid("This simulation has no synthetic steps; run it on a lab host")
+    if options.blocked and definition.platform != "windows":
+        raise Invalid("Only a Windows simulation can be generated as blocked")
     run.host = host or generator.DEFAULT_HOST[definition.platform]
     entries, _ = rules.entries(db, run.enabled_rules)
     made = generator.run(
@@ -144,13 +149,13 @@ def run_synthetic(
         enabled_rules=[e.rule for e in entries if e.enabled],
     )
     run.ended_at = made.ended_at
+    run.status, run.status_reason = ("failed", made.failure) if made.failure else ("completed", "")
     if made.failure:
-        run.status, run.status_reason = "failed", made.failure
         step(db, run, "generate", made.failure, "failed")
-    else:
-        run.status = "completed"
+    if made.events or made.alerts:
         parsed = ParseResult(events=made.events, alerts=made.alerts, records=len(made.events) + len(made.alerts))
         telemetry.store(db, actor, parsed, origin="synthetic", channel="synthetic", parser="synthetic", label=sim_id)
+    if not made.failure:
         step(db, run, "generate", f"{len(made.events)} synthetic events, {len(made.alerts)} synthetic alerts")
     evaluate_run(db, settings, run)
     audit.record(db, actor, "run.synthetic", "run", run.id, simulation=sim_id, verdict=run.verdict)
@@ -233,6 +238,22 @@ def cancel(db: Session, settings: Settings, actor: Actor, run: Run) -> Run:
 # --- evaluation ---------------------------------------------------------------------------------
 
 
+def execution_of(run: Run) -> Execution:
+    """What the platform knows about the program itself, before it looks for a control that blocked it."""
+    if run.status == "completed":
+        return Execution.EXECUTED
+    if run.status == "no_result":
+        return Execution.UNKNOWN
+    if run.status not in ATTEMPTED:
+        return Execution.NOT_EXECUTED
+    if run.mode == "synthetic":
+        started = not run.options.get("fail_execution")
+    else:
+        # A process id exists only when the program was started. An exit code says that it ran, not why it failed.
+        started = run.agent_pid is not None
+    return Execution.EXECUTION_FAILED if started else Execution.NOT_EXECUTED
+
+
 def evaluate_run(db: Session, settings: Settings, run: Run) -> RunEvaluation:
     """Judge the run again from the stored evidence. Rules count as they were when the run started."""
     if run.status in ACTIVE:
@@ -242,23 +263,27 @@ def evaluate_run(db: Session, settings: Settings, run: Run) -> RunEvaluation:
     if run.started_at is None or run.ended_at is None:
         run.started_at = run.started_at or run.created_at
         run.ended_at = run.ended_at or run.started_at
-    window = RunWindow(run.host, run.started_at, run.ended_at, run.marker, run.agent_pid, run.clock_skew_seconds)
-    executed = run.status in EXECUTED
+    window = RunWindow(
+        run.host, run.started_at, run.ended_at, run.marker, run.agent_pid, run.launcher_pid, run.clock_skew_seconds
+    )
+    attempted = run.status in ATTEMPTED
     facts = RunFacts(
         window,
-        executed,
+        execution_of(run),
         run.status,
         run.status_reason,
+        attempted=attempted,
+        outcome_known=run.mode != "external",
         observed_until=moment if run.data_origin == "lab" else None,
     )
     entries, texts = rules.entries(db, run.enabled_rules)
-    events, alerts = telemetry.for_run(db, settings, run) if executed else ([], [])
-    if executed:
+    events, alerts = telemetry.for_run(db, settings, run) if attempted else ([], [])
+    if attempted:
         facts.last_seen = telemetry.last_seen(db, run, ((t.category, t.service) for t in definition.expected_telemetry))
     result = evaluate(definition, facts, events, alerts, entries)
     _save(db, run, definition, result)
     _save_suggestions(db, run, suggest(definition, result, events, entries, texts, moment.date()))
-    run.verdict, run.evaluated_at = result.headline.value, moment
+    run.verdict, run.execution, run.evaluated_at = result.headline.value, result.execution.value, moment
     step(db, run, "evaluate", f"{run.verdict}: {len(events)} events and {len(alerts)} alerts considered")
     db.flush()
     return result
@@ -306,6 +331,8 @@ def _save(db: Session, run: Run, definition: SimulationDefinition, result: RunEv
     roles.update({i["alert_id"]: "incorrect" for i in result.incorrect})
     db.add_all(RunAlert(run_id=run.id, alert_id=i, role=role) for i, role in roles.items())
     run.findings = {"duplicates": result.duplicates, "incorrect": result.incorrect}
+    if result.blocks:
+        run.findings |= {"blocks": telemetry.storable([b.to_dict() for b in result.blocks[:50]])}
     db.flush()
 
 
@@ -344,7 +371,7 @@ def after_ingest(db: Session, settings: Settings, parsed: ParseResult) -> list[d
         select(Run)
         .where(
             Run.data_origin == "lab",
-            Run.status == "completed",
+            Run.status.in_(ATTEMPTED),
             Run.started_at <= max(times) + telemetry.MARGIN,
             Run.ended_at >= min(times) - telemetry.LATE_ALERTS,
         )
@@ -367,12 +394,11 @@ def expire_jobs(db: Session, settings: Settings) -> None:
     query = select(AgentJob).where(AgentJob.status.in_(("queued", "sent")), AgentJob.expires_at <= now())
     for job in db.scalars(query):
         run = get(db, job.run_id)
-        reason = (
-            "The agent never fetched the job."
-            if job.status == "queued"
-            else "The agent fetched the job but sent no result."
-        )
-        job.status, run.status, run.status_reason, run.ended_at = "expired", "expired", reason, job.expires_at
+        if job.status == "queued":
+            status, reason = "expired", "The agent never fetched the job."
+        else:  # it may have run, so this is not the same as "not executed"
+            status, reason = "no_result", "The agent fetched the job but sent no result."
+        job.status, run.status, run.status_reason, run.ended_at = "expired", status, reason, job.expires_at
         step(db, run, "expire", reason, "failed")
         evaluate_run(db, settings, run)
         audit.record(db, SYSTEM, "run.expire", "run", run.id, reason=reason)

@@ -150,6 +150,7 @@ class Result(Body):
     output: str = Field(default="", max_length=1_100_000)
     truncated: bool = False
     pid: int = Field(default=0, ge=0, le=2**31 - 1)
+    launcher_pid: int = Field(default=0, ge=0, le=2**31 - 1)
     hostname: str = Field(max_length=253)
     started_at: AwareDatetime
     ended_at: AwareDatetime

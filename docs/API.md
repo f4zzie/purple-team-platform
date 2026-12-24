@@ -37,7 +37,7 @@ The answer is the run with its verdict, here `TELEMETRY_MISSING`, and the eviden
 <!-- routes: start -->
 | Method | Path | Needs | Fields (query or body; * required) |
 |---|---|---|---|
-| POST | `/agent/jobs/{job_id}/result` | agent token | status*, reason, detail, exit_code, output, truncated, pid, hostname*, started_at*, ended_at*, agent_time* |
+| POST | `/agent/jobs/{job_id}/result` | agent token | status*, reason, detail, exit_code, output, truncated, pid, launcher_pid, hostname*, started_at*, ended_at*, agent_time* |
 | POST | `/agent/poll` | agent token | version*, hostname*, platform*, execute_enabled*, agent_time* |
 | GET | `/agents` | viewer |  |
 | POST | `/agents` | admin | name*, target_id* |

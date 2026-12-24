@@ -6,6 +6,7 @@
 <dt>Host</dt><dd>{{ run.host }}</dd>
 <dt>Window</dt><dd>{{ run.started_at|time }} to {{ run.ended_at|time }}</dd>
 <dt>Mode, status</dt><dd>{{ run.mode }}, {{ run.status }}{% if run.status_reason %}. {{ run.status_reason }}{% endif %}</dd>
+{% if run.execution %}<dt>Execution</dt><dd>{{ execution[run.execution] }}</dd>{% endif %}
 <dt>Marker</dt><dd><code>{{ run.marker }}</code></dd>
 {% if run.clock_skew_seconds %}<dt>Clock skew</dt><dd>{{ run.clock_skew_seconds }} s</dd>{% endif %}
 <dt>Started by</dt><dd>{{ run.created_by }}</dd>
@@ -31,9 +32,10 @@
 {% for note in v.notes %}<p>{{ note }}</p>{% endfor %}
 </div>
 {% endfor %}
-{% if findings.get("duplicates") or findings.get("incorrect") %}
-<h2>Alert findings</h2>
+{% if findings.get("duplicates") or findings.get("incorrect") or findings.get("blocks") %}
+<h2>Findings</h2>
 <ul>
+{% for b in findings.get("blocks", []) %}<li>{{ b.control }}: {{ b.detail }}. {{ "Belongs to this run" if b.confirmed else "Not proven to belong to this run or to have stopped it" }}.</li>{% endfor %}
 {% for d in findings.duplicates %}<li>{{ d.rule_name }}: {{ d.duplicate_ids|length }} duplicate alert(s) for the same entity.</li>{% endfor %}
 {% for i in findings.incorrect %}<li>{{ i.rule_name }}: {{ i.detail }}</li>{% endfor %}
 </ul>

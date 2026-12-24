@@ -14,7 +14,10 @@
 ## Verdicts
 - "Alert not raised" and "telemetry missing" are only as good as the import. If the SIEM's archive is not imported, a rule's silence looks like a gap.
 - The Wazuh lookup compares the agent name or the computer name with the run's host exactly.
-- Without a marker in the command line, attribution rests on host and time, and other activity on the host can be mistaken for the test. The run then carries the flag "weak correlation".
+- Without a marker in the command line, attribution rests on host and time. Such a run can reach "possibly detected", never "detected", even if the alert was real.
+- Prevention is recognised only from the controls named in [ARCHITECTURE.md](ARCHITECTURE.md). A product that blocks without writing such a record, or whose record is not imported, shows up as "ran, but failed".
+- Block records were tested with fixtures in the documented formats, not with a control that really blocked something.
+- A single denied file access (AppArmor, SELinux) is shown but not taken as proof that the program was stopped.
 - Synthetic runs on one host in the same seconds share their window, as on a real host. A dropped source can then appear as "partial", because another run delivered it. A campaign spaces its runs apart.
 - An event that is already stored as synthetic is not stored again as lab data, and the other way round.
 - More than `PTP_EVENT_LOAD_LIMIT` events in a window are an error, not a partial judgement.
