@@ -22,6 +22,16 @@ class Settings(BaseSettings):
 
     env: Literal["dev", "production"] = "production"
     secret_key: SecretStr = SecretStr("")
+    # Accounts, tokens and data belong to one isolated database, never a caller-selected scope.
+    tenant_id: str = Field(default="local", pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
+    project_id: str = Field(default="default", pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
+    project_members: str | None = None  # optional strict subset of local accounts
+
+    def admits(self, username: str) -> bool:
+        if self.project_members is None:
+            return True
+        return username.casefold() in {n.strip().casefold() for n in self.project_members.split(",") if n.strip()}
+
     database_url: str = "sqlite:///./data/ptp.db"
     host: str = "127.0.0.1"
     port: int = Field(default=8101, ge=1, le=65_535)

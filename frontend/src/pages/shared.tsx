@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { post } from "../api";
 import { Funnel } from "../charts";
 import { percent, seconds, show, words } from "../format";
-import { useAction, useApi, useApp } from "../hooks";
+import { useAction, useApi, useApp, useRole } from "../hooks";
 import type { EventDetail, Explanation, Metrics, Origin, SyntheticOptions, VerdictName } from "../types";
 import { Check, Code, Dialog, Facts, Input, Load, OriginTag, Stat, Time } from "../ui";
 
@@ -137,6 +137,13 @@ function Node({ node }: { node: Explanation }) {
 }
 
 export function EventDialog({ id, onClose }: { id: string; onClose: () => void }) {
+  if (!useRole("analyst")) {
+    return <Dialog title="Event" onClose={onClose}><p>Raw evidence requires an analyst or administrator in this project.</p></Dialog>;
+  }
+  return <RawEvent id={id} onClose={onClose} />;
+}
+
+function RawEvent({ id, onClose }: { id: string; onClose: () => void }) {
   const event = useApi<EventDetail>(`/events/${id}`);
   return (
     <Dialog title="Event" onClose={onClose} wide>

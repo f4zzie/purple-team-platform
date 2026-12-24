@@ -4,7 +4,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import ForeignKey, Index, String, Text, UniqueConstraint, text
+from sqlalchemy import CheckConstraint, ForeignKey, Index, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.db import Base, Json
@@ -21,6 +21,14 @@ def now() -> datetime:
 Id = String(36)
 Short = String(100)
 Name = String(300)
+
+
+class WorkspaceBinding(Base):
+    __tablename__ = "workspace_binding"
+    __table_args__ = (CheckConstraint("id = 1", name="one_workspace"),)
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    tenant: Mapped[str] = mapped_column(String(64))
+    project: Mapped[str] = mapped_column(String(64))
 
 
 class User(Base):

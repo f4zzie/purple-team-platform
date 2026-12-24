@@ -43,3 +43,10 @@ Wazuh stores events that raised no alert only if `<logall_json>yes</logall_json>
 The agent keeps three things beside `state_file`: `<state_file>.lock` (one agent at a time), `<state_file>.outbox/` (results that the server has not confirmed; `*.rejected` are results it refused), and the state itself with the agent's instance id. Do not copy them to another host.
 
 Unknown keys are an error. On Unix, the configuration, token and allow-list must not be writable by group or others.
+
+## Project isolation (0007)
+
+One installation serves one tenant/project database. PTP_TENANT_ID (local)
+and PTP_PROJECT_ID (default) bind on first startup after migration. Set both
+before first use. PTP_PROJECT_MEMBERS optionally restricts eligible local
+accounts to a comma-separated list. See SECURITY.md before migrating.

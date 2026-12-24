@@ -19,7 +19,7 @@ import shutil
 import subprocess
 import sys
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -238,19 +238,16 @@ def logs(name: str) -> str:
     return compose("exec", "-T", "manager", "cat", f"/var/ossec/logs/{name}/{name}.json", capture=True)
 
 
-def run(settle: int) -> bool:
+def run(settle: int, approval: str) -> bool:
+    if not approval:
+        sys.exit("An independent administrator must issue a permit first; supply --approval ID")
     platform = Platform().sign_in()
-    [target], [agent] = platform.call("GET", "/targets"), platform.call("GET", "/agents")
+    [agent] = platform.call("GET", "/agents")
     now = datetime.now(UTC)
-    permit = platform.call(
-        "POST",
-        "/authorizations",
-        statement="The operator's own throw-away lab on this computer",
-        target_ids=[target["id"]],
-        techniques=["T1033", "T1057", "T1082"],
-        not_before=(now - timedelta(minutes=1)).isoformat(),
-        expires_at=(now + timedelta(hours=1)).isoformat(),
-    )
+    permits = platform.call("GET", "/authorizations")
+    permit = next((p for p in permits if p["id"] == approval and p["issued_by"] != "lab"), None)
+    if not permit:
+        sys.exit("Independent approval not found")
     wazuh = platform.call("GET", "/wazuh/status").get("reachable")
     ids: dict[str, str] = {}
     for name in CASES:
@@ -295,6 +292,7 @@ def main() -> None:
     parser.add_argument("action", choices=["up", "run", "indexer", "down"])
     parser.add_argument("--port", type=int, default=8111)
     parser.add_argument("--indexer", action="store_true")
+    parser.add_argument("--approval", default="", help="permit issued by a different administrator")
     parser.add_argument("--settle", type=int, default=20, help="seconds between the last test and the evaluation")
     args = parser.parse_args()
     if args.action == "up":
@@ -304,7 +302,7 @@ def main() -> None:
     elif args.action == "indexer":
         indexer()
     elif args.action == "run":
-        sys.exit(0 if run(args.settle) else 1)
+        sys.exit(0 if run(args.settle, args.approval) else 1)
     else:
         down()
 

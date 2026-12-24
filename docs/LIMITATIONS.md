@@ -36,8 +36,8 @@
 - One background worker per server process judges one run after another. Meant for one team, not for continuous ingestion of a whole network. While it computes, other requests are answered, but share the processor with it.
 - No deletion or retention of events in the interface, no single sign-on, no second factor, no notifications.
 - Behind a proxy every client has the proxy's address, so sign-in limits per address apply to all together.
-- One administrator can both sign an authorisation and start the test. There is no rule that two people must agree.
-- Every signed-in user can read the raw telemetry, which can contain secrets from command lines.
+- An approver must be distinct from the execution initiator and simulation version author. Account separation cannot prove human independence.
+- One tenant and project per database. Raw event and alert detail requires analyst or admin. Derived evidence can still be sensitive. See SECURITY.md.
 - Revoking an authorisation stops every test that has not begun. A test that is already running continues to its time limit.
 - If the lab host loses its disk, or somebody deletes the agent's state directory, results that were not delivered are lost and the run stays at `no_result`.
 - The interface is in English only; times are shown in UTC.

@@ -33,3 +33,7 @@ SQLite by default, PostgreSQL by setting `PTP_DATABASE_URL`. Both use the same m
 | `coverage_snapshots` | State of every technique at a point in time |
 
 Times are stored in UTC. There is no automatic deletion: events, alerts and the audit log grow until you remove the data. [OPERATIONS.md](OPERATIONS.md) covers backup, restore and updates.
+
+Migration 0007 adds the single-row workspace_binding table. The first server
+startup binds the whole database to its configured tenant and project. No
+existing data is split or reassigned automatically. Read SECURITY.md first.

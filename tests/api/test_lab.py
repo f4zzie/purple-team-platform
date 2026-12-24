@@ -430,3 +430,65 @@ def test_a_guessable_secret_admits_no_agent(app: FastAPI, admin: TestClient, age
 def test_the_agent_knows_the_development_key() -> None:
     known = Signer(make_settings(secret_key="").secret_key.get_secret_value()).public_key
     assert f'developmentKey = "{known}"' in (ROOT / "integrations/agent/config.go").read_text()
+
+
+def test_issuer_cannot_initiate_even_with_a_changed_display_name(
+    admin: TestClient,
+    agent: FakeAgent,
+    db: Any,
+) -> None:
+    permit = authorize(admin, agent)["id"]
+    refused(queue(admin, agent, "execute", permit), 403, "not_authorized")
+    row = db.get(Authorization, permit)
+    row.issued_by = "another"
+    db.commit()
+    refused(queue(admin, agent, "execute", permit), 403, "not_authorized")
+    assert agent.poll().status_code == 204
+
+
+def test_unstarted_legacy_self_approval_is_withheld(
+    analyst: TestClient,
+    admin: TestClient,
+    agent: FakeAgent,
+    db: Any,
+) -> None:
+    from backend.app.models import Run
+
+    permit = authorize(admin, agent)["id"]
+    run = ok(queue(analyst, agent, "execute", permit), 201)
+    db.get(Run, run["id"]).created_by = "admin1"
+    db.commit()
+    assert agent.poll().status_code == 204
+    assert run_of(analyst, run["id"])["status"] == "refused"
+
+
+def test_approval_rechecked_before_ack(
+    analyst: TestClient,
+    admin: TestClient,
+    agent: FakeAgent,
+    db: Any,
+) -> None:
+    from backend.app.models import User
+
+    permit = authorize(admin, agent)["id"]
+    ok(queue(analyst, agent, "execute", permit), 201)
+    job = agent.job(**NEW)
+    officer = db.scalar(select(User).where(User.username == "admin1"))
+    officer.active = False
+    db.commit()
+    refused(agent.ack(job["job_id"]), 409, "not_authorized")
+
+
+def test_simulation_author_cannot_approve(
+    analyst: TestClient,
+    admin: TestClient,
+    agent: FakeAgent,
+    db: Any,
+) -> None:
+    from backend.app.models import SimulationVersion
+
+    version = db.scalar(select(SimulationVersion).where(SimulationVersion.simulation_id == "linux-user-discovery"))
+    version.created_by = "admin1"
+    db.commit()
+    permit = authorize(admin, agent)["id"]
+    refused(queue(analyst, agent, "execute", permit), 403, "not_authorized")

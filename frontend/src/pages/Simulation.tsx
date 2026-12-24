@@ -163,6 +163,7 @@ function ManualDialog({ s, onClose }: { s: SimulationDetail; onClose: () => void
 function AgentDialog({ s, onClose }: { s: SimulationDetail; onClose: () => void }) {
   const navigate = useNavigate();
   const agents = useApi<Agent[]>("/agents");
+  const { user } = useApp();
   const permits = useApi<Authorization[]>("/authorizations");
   const [agent, setAgent] = useState("");
   const [mode, setMode] = useState("dry_run");
@@ -181,7 +182,7 @@ function AgentDialog({ s, onClose }: { s: SimulationDetail; onClose: () => void 
           const chosen = usable.find((a) => a.id === agent) ?? usable[0];
           if (!chosen) return <Empty title={`No active agent on a ${words(s.platform)} lab host`}>An administrator registers agents under Lab and agents.</Empty>;
           const now = Date.now();
-          const fitting = (permits.data ?? []).filter((p) => !p.revoked_at && Date.parse(p.not_before) <= now && now < Date.parse(p.expires_at)
+          const fitting = (permits.data ?? []).filter((p) => p.issued_by !== user.username && !p.revoked_at && Date.parse(p.not_before) <= now && now < Date.parse(p.expires_at)
             && p.targets.includes(chosen.target.hostname) && p.techniques.some((t) => s.technique === t || s.technique.startsWith(`${t}.`)));
           const permitId = fitting.find((p) => p.id === permit)?.id ?? fitting[0]?.id ?? "";
           return (
@@ -196,7 +197,7 @@ function AgentDialog({ s, onClose }: { s: SimulationDetail; onClose: () => void 
               {mode === "execute" && <ErrorBox error={permits.error} retry={permits.reload} />}
               {mode === "execute" && permits.data && (fitting.length
                 ? <Select label="Authorisation" value={permitId} onChange={setPermit} options={fitting.map((p) => [p.id, `${p.statement.slice(0, 70)} (${p.issued_by})`])} />
-                : <p className="warn-box">No valid authorisation covers {s.technique} on {chosen.target.hostname}. An administrator can issue one under Lab and agents.</p>)}
+                : <p className="warn-box">No valid authorisation covers {s.technique} on {chosen.target.hostname}. A different administrator must approve execution under Lab and agents.</p>)}
               {mode === "execute" && !chosen.execute_enabled && <p className="warn-box">This agent last reported that execution is switched off on its host. It will answer with a dry run.</p>}
               <ErrorBox error={start.error} />
               <div className="actions end"><Button onClick={onClose}>Cancel</Button><Button look="primary" type="submit" busy={start.busy} disabled={mode === "execute" && !permitId}>Queue job</Button></div>
