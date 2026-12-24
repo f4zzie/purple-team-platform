@@ -1,0 +1,18 @@
+id: lab-no-rule
+name: Seen, but not reported
+description: Prints the kernel version. No rule of the manager is about it.
+technique: T1082
+platform: linux
+expected_telemetry:
+  - id: start
+    description: Process creation of uname
+    category: process_creation
+    match:
+      program: {'Image|endswith': /uname}
+expected_detections:
+  - id: alert
+    description: An alert for the discovery command
+    techniques: [T1082]
+    severity: low
+    max_latency_seconds: 300
+lab_agent: {test_id: linux-uname, sha256: bdde086c2d47680bff664143668cbf089e070eb552859e134bf778c9a7f667be}

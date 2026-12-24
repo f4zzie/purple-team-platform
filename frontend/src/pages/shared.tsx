@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import { post } from "../api";
 import { Funnel } from "../charts";
 import { percent, seconds, show, words } from "../format";
-import { useAction, useApi, useApp } from "../hooks";
+import { useAction, useApi, useApp, useRole } from "../hooks";
 import type { EventDetail, Explanation, Metrics, Origin, SyntheticOptions, VerdictName } from "../types";
 import { Check, Code, Dialog, Facts, Input, Load, OriginTag, Stat, Time } from "../ui";
 
@@ -24,18 +24,22 @@ export function OriginSwitch() {
 export const NO_FAULTS: SyntheticOptions = {
   drop_feeds: [], rename_binary: false, alert_delay_seconds: 0, duplicate_alerts: 0, suppress_alerts: false,
   stray_alert: false, noise: 12, clock_skew_seconds: 0, fail_execution: false,
+  program_error: false, blocked: false, bare_alerts: false,
 };
 
 export function describeFaults(options: Partial<SyntheticOptions>): string[] {
   const o = { ...NO_FAULTS, ...options };
   return [
     o.fail_execution && "execution fails",
+    o.program_error && "program ends with an error",
+    o.blocked && "blocked by a control",
     o.drop_feeds.length > 0 && `${o.drop_feeds.includes("*") ? "all telemetry" : o.drop_feeds.join(", ")} dropped`,
     o.rename_binary && "renamed binary",
     o.suppress_alerts && "alerts suppressed",
     o.alert_delay_seconds > 0 && `alerts ${seconds(o.alert_delay_seconds)} late`,
     o.duplicate_alerts > 0 && `${o.duplicate_alerts} duplicate alerts`,
     o.stray_alert && "unrelated alert",
+    o.bare_alerts && "alerts name no process",
     o.clock_skew_seconds !== 0 && `clock ${o.clock_skew_seconds > 0 ? "+" : ""}${o.clock_skew_seconds} s`,
   ].filter((t): t is string => Boolean(t));
 }
@@ -57,11 +61,14 @@ export function Faults({ value, onChange, feeds }: {
           <Check key={f} label={<>Drop <code>{f}</code></>} checked={value.drop_feeds.includes(f)} disabled={value.drop_feeds.includes("*")} onChange={(on) => toggle(f, on)} />
         ))}
         <Check label="Run the program under another file name" hint="Defeats rules that look at the file name only. Applies to steps the definition marks as renamable." checked={value.rename_binary} onChange={(v) => set({ rename_binary: v })} />
-        <Check label="The simulation itself fails" checked={value.fail_execution} onChange={(v) => set({ fail_execution: v })} />
+        <Check label="The simulation does not start" checked={value.fail_execution} onChange={(v) => set({ fail_execution: v })} />
+        <Check label="The program starts, but ends with an error" checked={value.program_error} onChange={(v) => set({ program_error: v })} />
+        <Check label="Microsoft Defender blocks the program" hint="Windows simulations only. The error is the same; only Defender's own record turns it into prevention." checked={value.blocked} onChange={(v) => set({ blocked: v })} />
       </fieldset>
       <fieldset className="group">
         <legend>Alerts</legend>
         <Check label="The SIEM raises no alert" checked={value.suppress_alerts} onChange={(v) => set({ suppress_alerts: v })} />
+        <Check label="Alerts name no process, user or event" hint="As from a SIEM that forwards only host, time and rule. Such an alert cannot confirm a detection." checked={value.bare_alerts} onChange={(v) => set({ bare_alerts: v })} />
         <Check label="Add an alert about unrelated activity" checked={value.stray_alert} onChange={(v) => set({ stray_alert: v })} />
         <div className="row">
           <Input label="Alert delay (seconds)" type="number" min={0} max={86400} value={String(value.alert_delay_seconds)} onChange={(v) => set({ alert_delay_seconds: number(v) })} />
@@ -87,7 +94,7 @@ export function MetricsPanel({ metrics, link }: { metrics: Metrics; link: (v: Ve
         <Funnel metrics={metrics} link={link} />
       </div>
       <div className="stats inline">
-        <Stat label="Telemetry complete" value={percent(metrics.telemetry_rate)} note={`${metrics.judged} of ${metrics.executed} executed`} />
+        <Stat label="Telemetry complete" value={percent(metrics.telemetry_rate)} note={`${metrics.judged} of ${metrics.observed} that ran`} />
         <Stat label="Median time to alert" value={seconds(metrics.median_latency_seconds)} />
         <Stat label="Mean alert quality" value={metrics.mean_quality ?? "-"} note="of 100" />
       </div>
@@ -130,6 +137,13 @@ function Node({ node }: { node: Explanation }) {
 }
 
 export function EventDialog({ id, onClose }: { id: string; onClose: () => void }) {
+  if (!useRole("analyst")) {
+    return <Dialog title="Event" onClose={onClose}><p>Raw evidence requires an analyst or administrator in this project.</p></Dialog>;
+  }
+  return <RawEvent id={id} onClose={onClose} />;
+}
+
+function RawEvent({ id, onClose }: { id: string; onClose: () => void }) {
   const event = useApi<EventDetail>(`/events/${id}`);
   return (
     <Dialog title="Event" onClose={onClose} wide>

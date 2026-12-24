@@ -19,20 +19,34 @@ from backend.app import __version__
 from backend.app.models import AlertRow, EventRow, Run, RunAlert, RunEvent, Simulation, SuggestionRow, VerdictRow, now
 from backend.app.services import campaigns, rules, runs, telemetry
 from engine import attack
+from engine.verdicts import CONCLUSIONS, Verdict
 
 LABELS = {
+    "PREVENTED": "Prevented",
     "DETECTED": "Detected",
     "DETECTED_LATE": "Detected late",
+    "POSSIBLY_DETECTED": "Possibly detected (not confirmed)",
     "MISSED_NO_RULE": "Missed: no rule",
     "MISSED_RULE_FAILED": "Missed: rule failed",
     "MISSED_ALERT_NOT_RAISED": "Missed: alert not raised",
     "TELEMETRY_PARTIAL": "Telemetry partial",
     "TELEMETRY_MISSING": "Telemetry missing",
+    "INSUFFICIENT_EVIDENCE": "Insufficient evidence",
+    "EXECUTION_FAILED": "Ran, but failed",
     "NOT_EXECUTED": "Not executed",
 }
+EXECUTION = {
+    "EXECUTED": "executed",
+    "EXECUTION_FAILED": "started, but failed",
+    "PREVENTED": "prevented by a security control",
+    "NOT_EXECUTED": "not executed",
+    "UNKNOWN": "unknown, the result was lost",
+}
 _TONE = {
+    "PREVENTED": "good",
     "DETECTED": "good",
     "DETECTED_LATE": "warn",
+    "POSSIBLY_DETECTED": "warn",
     "MISSED_NO_RULE": "bad",
     "MISSED_RULE_FAILED": "bad",
     "MISSED_ALERT_NOT_RAISED": "bad",
@@ -73,7 +87,7 @@ _env = Environment(
     lstrip_blocks=True,
 )
 _env.filters.update(time=_time, percent=_percent, seconds=_seconds)
-_env.globals.update(labels=LABELS, tone=lambda v: _TONE.get(v, "none"))
+_env.globals.update(labels=LABELS, execution=EXECUTION, tone=lambda v: _TONE.get(v, "none"))
 
 
 def _base(title: str, origin: str) -> dict[str, Any]:
@@ -135,6 +149,7 @@ def run_report(db: Session, run_id: str) -> Report:
             "mode": run.mode,
             "status": run.status,
             "status_reason": run.status_reason,
+            "execution": run.execution,
             "marker": run.marker,
             "started_at": run.started_at,
             "ended_at": run.ended_at,
@@ -163,7 +178,10 @@ def _verdict(v: VerdictRow) -> dict[str, Any]:
         "run_id", "simulation_id", "technique", "expectation_id", "description", "verdict", "reason", "summary",
         "latency_seconds", "max_latency_seconds", "quality_score", "flags",
     )  # fmt: skip
-    return {n: getattr(v, n) for n in names} | {"technique_name": attack.name(v.technique)}
+    return {n: getattr(v, n) for n in names} | {
+        "technique_name": attack.name(v.technique),
+        "conclusion": CONCLUSIONS[Verdict(v.verdict)].value,
+    }
 
 
 def _suggestions(db: Session, run_ids: list[str]) -> list[dict[str, Any]]:
@@ -181,12 +199,14 @@ def _suggestions(db: Session, run_ids: list[str]) -> list[dict[str, Any]]:
 def _verdict_table(pairs: list[tuple[Run, VerdictRow]]) -> tuple[list[str], list[list[Any]]]:
     header = [
         "data_origin", "run_id", "simulation", "technique", "technique_name", "host", "started_at", "expectation",
-        "verdict", "reason", "summary", "latency_seconds", "max_latency_seconds", "quality_score", "flags",
+        "execution", "conclusion", "verdict", "reason", "summary", "latency_seconds", "max_latency_seconds",
+        "quality_score", "flags",
     ]  # fmt: skip
     rows = [
         [
             run.data_origin, run.id, v.simulation_id, v.technique, attack.name(v.technique), run.host,
-            run.started_at.isoformat() if run.started_at else "", v.expectation_id, v.verdict, v.reason, v.summary,
+            run.started_at.isoformat() if run.started_at else "", v.expectation_id, run.execution or "",
+            CONCLUSIONS[Verdict(v.verdict)].value, v.verdict, v.reason, v.summary,
             v.latency_seconds, v.max_latency_seconds, v.quality_score, " ".join(v.flags),
         ]
         for run, v in pairs
@@ -211,6 +231,7 @@ def campaign_report(db: Session, campaign_id: str) -> Report:
             "created_by": campaign.created_by,
             "seed": campaign.seed,
             "runs": len(ids),
+            "planned_runs": len(campaign.items),
         },
         "metrics": campaigns.metrics([v for _, v in pairs]),
         "verdicts": [

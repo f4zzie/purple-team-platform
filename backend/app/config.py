@@ -13,11 +13,25 @@ ROOT = Path(__file__).resolve().parents[2]
 _DEV_SECRET = "development-only-secret-do-not-use-elsewhere"
 
 
+def _guessable(secret: str) -> bool:
+    return len(secret) < 32 or secret == _DEV_SECRET or len(set(secret)) < 10
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="PTP_", env_file=".env", extra="ignore")
 
     env: Literal["dev", "production"] = "production"
     secret_key: SecretStr = SecretStr("")
+    # Accounts, tokens and data belong to one isolated database, never a caller-selected scope.
+    tenant_id: str = Field(default="local", pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
+    project_id: str = Field(default="default", pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")
+    project_members: str | None = None  # optional strict subset of local accounts
+
+    def admits(self, username: str) -> bool:
+        if self.project_members is None:
+            return True
+        return username.casefold() in {n.strip().casefold() for n in self.project_members.split(",") if n.strip()}
+
     database_url: str = "sqlite:///./data/ptp.db"
     host: str = "127.0.0.1"
     port: int = Field(default=8101, ge=1, le=65_535)
@@ -53,11 +67,16 @@ class Settings(BaseSettings):
         secret = self.secret_key.get_secret_value()
         if self.env == "dev" and not secret:
             self.secret_key = SecretStr(_DEV_SECRET)
-        elif self.env != "dev" and (len(secret) < 32 or secret == _DEV_SECRET or len(set(secret)) < 10):
+        elif self.env != "dev" and _guessable(secret):
             raise ValueError(
                 "PTP_SECRET_KEY must be a random value of at least 32 characters; run 'ptp init' to create one"
             )
         return self
+
+    @property
+    def guessable_secret(self) -> bool:
+        """Possible in `dev` only. The key that signs jobs for lab agents is derived from this secret."""
+        return _guessable(self.secret_key.get_secret_value())
 
     @property
     def secure_cookies(self) -> bool:

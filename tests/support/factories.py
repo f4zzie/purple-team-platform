@@ -9,7 +9,7 @@ from engine.correlation import RunWindow
 from engine.events import Alert, Event
 from engine.sigma import SigmaRule, parse_rule
 from engine.simulations.model import SimulationDefinition, validate_definition
-from engine.verdicts import RuleEntry, RunFacts
+from engine.verdicts import Execution, RuleEntry, RunFacts
 
 T0 = datetime(2026, 3, 1, 12, 0, tzinfo=UTC)
 MARKER = "ptp-aaaaaaaaaaaa"
@@ -125,9 +125,9 @@ def definition(**changes: Any) -> SimulationDefinition:
 def facts(**kw: Any) -> RunFacts:
     window = {"host": HOST, "started_at": T0, "ended_at": at(30), "marker": MARKER}
     for key in list(kw):
-        if key in ("host", "started_at", "ended_at", "marker", "agent_pid", "clock_skew_seconds"):
+        if key in ("host", "started_at", "ended_at", "marker", "agent_pid", "launcher_pid", "clock_skew_seconds"):
             window[key] = kw.pop(key)
-    return RunFacts(window=RunWindow(**window), **{"executed": True, "status": "completed", **kw})  # type: ignore[arg-type]
+    return RunFacts(window=RunWindow(**window), **{"execution": Execution.EXECUTED, "status": "completed", **kw})  # type: ignore[arg-type]
 
 
 def healthy_events() -> list[Event]:

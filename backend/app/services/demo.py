@@ -1,4 +1,7 @@
-"""The demonstration campaign: one command, every verdict at least once, synthetic data only."""
+"""The demonstration campaign: one command, synthetic data only.
+
+It yields every verdict except INSUFFICIENT_EVIDENCE, which needs a lab agent that never reported back.
+"""
 
 from __future__ import annotations
 
@@ -25,11 +28,13 @@ _FAULTS: dict[str, dict[str, object]] = {
     "win-powershell-encoded": {"duplicate_alerts": 3},
     "win-certutil-download": {"stray_alert": True},
     "win-shadow-copy-delete": {"clock_skew_seconds": 45},
+    "win-uac-bypass-fodhelper": {"bare_alerts": True},
+    "win-office-macro": {"blocked": True},
+    "win-admin-share": {"program_error": True},
 }
 _PLAIN = (
     "win-rundll32-proxy", "win-dns-beacon", "win-exfil-ftp", "win-password-guessing", "win-registry-run-key",
-    "win-disable-defender", "win-user-discovery", "win-uac-bypass-fodhelper", "win-office-macro",
-    "win-account-discovery", "win-admin-share", "linux-cron-persistence", "linux-history-clear",
+    "win-disable-defender", "win-user-discovery", "win-account-discovery", "linux-cron-persistence", "linux-history-clear",
     "linux-system-discovery", "linux-ssh-authorized-key",
 )  # fmt: skip
 
@@ -50,12 +55,12 @@ def seed(db: Session, settings: Settings, actor: Actor) -> Campaign | None:
         rules.update(db, actor, rule_id, enabled=True, active_version=None)
     campaign = campaigns.create(
         db,
-        settings,
         actor,
         NAME,
         items(),
         description="Synthetic data. Several faults are injected on purpose, so that every kind of verdict occurs.",
         seed=SEED,
     )
+    campaigns.run_all(db, settings, actor, campaign)
     coverage.take_snapshot(db, actor, "Demo: before improvements", "synthetic")
     return campaign

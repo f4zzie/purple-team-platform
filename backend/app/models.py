@@ -4,7 +4,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import ForeignKey, Index, String, Text, UniqueConstraint
+from sqlalchemy import CheckConstraint, ForeignKey, Index, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.db import Base, Json
@@ -21,6 +21,14 @@ def now() -> datetime:
 Id = String(36)
 Short = String(100)
 Name = String(300)
+
+
+class WorkspaceBinding(Base):
+    __tablename__ = "workspace_binding"
+    __table_args__ = (CheckConstraint("id = 1", name="one_workspace"),)
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    tenant: Mapped[str] = mapped_column(String(64))
+    project: Mapped[str] = mapped_column(String(64))
 
 
 class User(Base):
@@ -46,12 +54,14 @@ class UserSession(Base):
     user: Mapped[User] = relationship(lazy="joined")
 
 
-class LoginAttempt(Base):
-    __tablename__ = "login_attempts"
-    id: Mapped[int] = mapped_column(primary_key=True)
-    username: Mapped[str] = mapped_column(String(64), index=True)
-    ip: Mapped[str] = mapped_column(String(64), index=True)
-    at: Mapped[datetime] = mapped_column(default=now, index=True)
+class LoginThrottle(Base):
+    """Counters of failed password attempts, see services/throttle.py."""
+
+    __tablename__ = "login_throttle"
+    key: Mapped[str] = mapped_column(String(160), primary_key=True)
+    failures: Mapped[int]
+    last_at: Mapped[datetime] = mapped_column(index=True)
+    blocked_until: Mapped[datetime | None]
 
 
 class AuditEntry(Base):
@@ -191,11 +201,13 @@ class Run(Base):
     ended_at: Mapped[datetime | None]
     clock_skew_seconds: Mapped[float | None]
     agent_pid: Mapped[int | None]
+    launcher_pid: Mapped[int | None]  # the agent itself: the parent of a program that was not allowed to start
     agent_id: Mapped[str | None] = mapped_column(ForeignKey("agents.id"))
     authorization_id: Mapped[str | None] = mapped_column(ForeignKey("authorizations.id"))
+    execution: Mapped[str | None] = mapped_column(String(20))  # engine.verdicts.Execution, set by the evaluation
     verdict: Mapped[str | None] = mapped_column(String(32), index=True)
     evaluated_at: Mapped[datetime | None]
-    findings: Mapped[dict[str, Any]] = mapped_column(default=dict)  # duplicates, incorrect detections, counts
+    findings: Mapped[dict[str, Any]] = mapped_column(default=dict)  # duplicates, incorrect detections, blocks
     created_at: Mapped[datetime] = mapped_column(default=now, index=True)
     created_by: Mapped[str] = mapped_column(Short)
 
@@ -221,7 +233,43 @@ class AgentJob(Base):
     status: Mapped[str] = mapped_column(String(16), index=True)  # queued | sent | done | expired
     created_at: Mapped[datetime] = mapped_column(default=now)
     expires_at: Mapped[datetime]
+    protocol: Mapped[int] = mapped_column(default=1)  # from 2 on the agent executes nothing without acknowledgement
+    acknowledged_at: Mapped[datetime | None]
+    instance: Mapped[str | None] = mapped_column(String(64))  # which copy of the agent has the job
     result: Mapped[dict[str, Any] | None]
+    result_digest: Mapped[str | None] = mapped_column(String(64))
+
+
+class Job(Base):
+    """Work that would keep an HTTP request waiting; see services/jobs.py."""
+
+    __tablename__ = "jobs"
+    __table_args__ = (
+        Index(
+            "uq_jobs_waiting",
+            "key",
+            unique=True,
+            sqlite_where=text("state = 'queued'"),
+            postgresql_where=text("state = 'queued'"),
+        ),
+    )
+    id: Mapped[str] = mapped_column(Id, primary_key=True, default=new_id)
+    kind: Mapped[str] = mapped_column(String(16))  # evaluate | wazuh | campaign
+    key: Mapped[str] = mapped_column(String(64))
+    subject: Mapped[str] = mapped_column(Id, default="", index=True)  # the run or campaign it is about, if one
+    label: Mapped[str] = mapped_column(Name)
+    params: Mapped[dict[str, Any]]
+    state: Mapped[str] = mapped_column(String(16), default="queued", index=True)  # queued | running | done | failed
+    attempts: Mapped[int] = mapped_column(default=0)
+    joined: Mapped[int] = mapped_column(default=0)  # later requests that share this job
+    done: Mapped[int] = mapped_column(default=0)
+    total: Mapped[int] = mapped_column(default=1)
+    result: Mapped[dict[str, Any] | None]
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(default=now)
+    created_by: Mapped[str] = mapped_column(Short)
+    started_at: Mapped[datetime | None]
+    finished_at: Mapped[datetime | None]
 
 
 class IngestToken(Base):

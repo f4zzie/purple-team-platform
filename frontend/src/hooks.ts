@@ -25,7 +25,9 @@ export function useApi<T>(path: string | null, params?: Params): Loaded<T> {
     const abort = new AbortController();
     setState((old) => (old.key === key ? { ...old, loading: true } : { key, data: old.data, loading: true }));
     get<T>(target, query, abort.signal).then(
-      (data) => setState({ key, data, loading: false }),
+      (data) => {
+        if (!abort.signal.aborted) setState({ key, data, loading: false });
+      },
       (error: unknown) => {
         if (abort.signal.aborted) return;
         setState({ key, error: asApiError(error), loading: false });
@@ -34,6 +36,15 @@ export function useApi<T>(path: string | null, params?: Params): Loaded<T> {
     return () => abort.abort();
   }, [key, turn]);
   return { data: key === null ? undefined : state.data, error: state.error, loading: key !== null && state.loading, reload };
+}
+
+/** Loads the resource again as long as something is still going on there. */
+export function usePolling(active: boolean, reload: () => void, seconds: number): void {
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(reload, seconds * 1000);
+    return () => clearInterval(timer);
+  }, [active, reload, seconds]);
 }
 
 export function asApiError(error: unknown): ApiError {

@@ -17,6 +17,9 @@ import (
 	"time"
 )
 
+// developmentKey is the key of a server that runs without a secret of its own. The matching private key is public.
+const developmentKey = "2mlivJbIBZt8lFCIpXEL1/fpKnxpif5UVIKxSveQtXQ="
+
 // Config is local to the lab host. The server cannot read or change it.
 type Config struct {
 	ServerURL         string `json:"server_url"`
@@ -145,6 +148,10 @@ func (c *Config) check() error {
 	key, err := base64.StdEncoding.DecodeString(c.ServerPublicKey)
 	if err != nil || len(key) != ed25519.PublicKeySize {
 		return errors.New("server_public_key must be the base64 Ed25519 key shown by the platform")
+	}
+	if c.ServerPublicKey == developmentKey {
+		return errors.New("server_public_key belongs to the published development secret, so anybody could sign jobs; " +
+			"give the server a secret of its own with 'ptp init'")
 	}
 	c.publicKey = key
 	limit(&c.MaxTimeoutSeconds, 60, 600)

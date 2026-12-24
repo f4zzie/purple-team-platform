@@ -2,6 +2,7 @@
 {% import "macros.html.j2" as m %}
 {% block content %}
 <p class="meta">{{ campaign.runs }} runs, started {{ campaign.created_at|time }} by {{ campaign.created_by }}. Seed {{ campaign.seed }}.</p>
+{% if campaign.runs < campaign.planned_runs %}<p class="origin"><strong>Incomplete.</strong> Only {{ campaign.runs }} of {{ campaign.planned_runs }} runs were judged when this report was made.</p>{% endif %}
 {% if campaign.description %}<p>{{ campaign.description }}</p>{% endif %}
 {{ m.figures(metrics) }}
 <h2>Verdicts</h2>

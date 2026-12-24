@@ -1,0 +1,12 @@
+{
+  "id": "lab-lsblk",
+  "name": "List disks; the lab host's AppArmor profile forbids it",
+  "technique": "T1082",
+  "platform": "linux",
+  "kind": "discovery",
+  "command": [
+    "/usr/bin/lsblk"
+  ],
+  "cleanup": [],
+  "timeout_seconds": 30
+}

@@ -243,16 +243,21 @@ a.verdict:hover { text-decoration: underline; }
 .chain li > span:last-child { color: var(--ink-2); }
 .chain li + li::before { content: ""; position: absolute; top: 9px; right: calc(50% + 14px); left: calc(-50% + 14px); height: 3px; border-radius: 2px; background: var(--good); }
 .chain li.link-broken::before { background: repeating-linear-gradient(90deg, var(--bad) 0 6px, transparent 6px 11px); }
-.chain li:is(.link-skipped, .link-unknown)::before { background: var(--line); }
+.chain li:is(.link-skipped, .link-unknown, .link-failed, .link-prevented)::before { background: var(--line); }
 .chain-node { width: 20px; height: 20px; margin-bottom: 6px; border-radius: 50%; border: 3px solid var(--line-strong); background: var(--panel); }
 .link-ok .chain-node { border-color: var(--good); background: var(--good); }
 .link-broken .chain-node { border-color: var(--bad); background: linear-gradient(45deg, transparent 42%, var(--bad) 42% 58%, transparent 58%), linear-gradient(-45deg, transparent 42%, var(--bad) 42% 58%, transparent 58%); }
 .link-skipped .chain-node { border-style: dotted; }
+.link-unknown .chain-node { border: 2px dashed var(--warn); }
+.link-failed .chain-node { border-color: var(--idle); background: var(--idle); }
+.link-prevented .chain-node { border-color: var(--good); background: linear-gradient(90deg, var(--good) 50%, transparent 50%); }
 .link-broken b { color: var(--bad); }
 .link-skipped b { font-weight: 400; color: var(--ink-2); }
 .chain-small { display: inline-flex; gap: 2px; padding-top: 6px; }
 .chain-small i { width: 13px; height: 8px; border-radius: 2px; background: var(--good); }
 .chain-small .link-broken { background: var(--bad); transform: scaleY(1.6); }
+.chain-small .link-failed { background: var(--idle); }
+.chain-small .link-prevented { background: var(--good); }
 .chain-small .link-skipped, .chain-small .link-unknown { background: none; border: 1px solid var(--line-strong); }
 
 .checks { list-style: none; border-top: 1px solid var(--line); }
@@ -309,6 +314,8 @@ a.verdict:hover { text-decoration: underline; }
 .cov-legend li { display: flex; align-items: center; gap: 7px; }
 .swatch, .cell i { flex: none; display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 4px; border: 1px solid var(--line-strong); font: 700 11px/1 system-ui, sans-serif; }
 .swatch.cov-validated_detected, .cov-validated_detected i { background: light-dark(#07851b, #2c9c3e); border-color: transparent; color: light-dark(#fff, #06120a); }
+.swatch.cov-validated_prevented, .cov-validated_prevented i { background: light-dark(#1f5fa8, #6ea8ea); border-color: transparent; color: light-dark(#fff, #06101c); }
+.swatch.cov-possibly_detected, .cov-possibly_detected i { border: 2px dashed var(--warn); color: var(--warn); }
 .swatch.cov-validated_failing, .cov-validated_failing i { background: light-dark(#c62f31, #ef6b6b); border-color: transparent; color: light-dark(#fff, #1d0a0a); }
 .swatch.cov-telemetry_gap, .cov-telemetry_gap i { border: 2px dashed var(--gap); color: var(--gap); }
 .swatch.cov-rule_only, .cov-rule_only i { background: var(--info-soft); color: var(--ink); }

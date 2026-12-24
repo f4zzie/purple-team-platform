@@ -14,7 +14,7 @@ from backend.app.models import AtomicTestRow, RuleVersion
 from engine import rules as builtin
 from engine.simulations import library
 from scripts import build_api_doc
-from tests.conftest import ok, refused
+from tests.conftest import judged, ok, refused
 
 RULE = """title: Marker rule
 id: 7d3e0f3a-5b1c-4f0e-9d55-0a4c5a1f2b10
@@ -79,7 +79,7 @@ def test_bad_rules_are_refused_with_a_reason(analyst: TestClient, source: str, c
 def test_bench(analyst: TestClient) -> None:
     baseline = ok(analyst.post("/api/v1/rules/test", json={"source": RULE, "against": "baseline"}))
     assert baseline["applicable"] > 10
-    run = ok(analyst.post("/api/v1/runs/synthetic", json={"simulation_id": "win-user-discovery"}), 201)
+    run = judged(analyst, analyst.post("/api/v1/runs/synthetic", json={"simulation_id": "win-user-discovery"}))
     body = {"source": RULE, "against": "run", "run_id": run["id"]}
     result = ok(analyst.post("/api/v1/rules/test", json=body))
     assert result["matched"] >= 1
@@ -99,10 +99,10 @@ def test_custom_simulations(analyst: TestClient) -> None:
     )
     first = ok(analyst.post("/api/v1/simulations", json={"source": CUSTOM}), 201)
     assert (first["origin"], first["current_version"]) == ("custom", 1)
-    run = ok(analyst.post("/api/v1/runs/synthetic", json={"simulation_id": "my-discovery"}), 201)
+    run = judged(analyst, analyst.post("/api/v1/runs/synthetic", json={"simulation_id": "my-discovery"}))
     second = ok(analyst.post("/api/v1/simulations", json={"source": CUSTOM + "\n# changed\n"}), 201)
     assert second["current_version"] == 2
-    ok(analyst.post(f"/api/v1/runs/{run['id']}/evaluate"))  # still judged by version 1
+    judged(analyst, analyst.post(f"/api/v1/runs/{run['id']}/evaluate"), 202)  # still judged by version 1
     ok(analyst.post("/api/v1/simulations/my-discovery/archive"))
     refused(analyst.post("/api/v1/runs/synthetic", json={"simulation_id": "my-discovery"}), 409, "conflict")
     assert "my-discovery" not in {s["id"] for s in ok(analyst.get("/api/v1/simulations"))}

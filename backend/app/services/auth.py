@@ -3,54 +3,61 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
+from backend.app import security
 from backend.app.config import Settings
 from backend.app.errors import Conflict, Invalid, NotFound, TooManyRequests, Unauthenticated
-from backend.app.models import LoginAttempt, User, UserSession, now
+from backend.app.models import User, UserSession, now
 from backend.app.security import hash_password, hash_token, new_token, password_problem, verify_password
-from backend.app.services import audit
+from backend.app.services import audit, throttle
 from backend.app.services.audit import Actor
 
 ROLES = ("viewer", "analyst", "admin")
 
 
+def _throttled(seconds: int) -> TooManyRequests:
+    return TooManyRequests(
+        f"Too many failed attempts. Try again in {seconds} seconds.", headers={"Retry-After": str(seconds)}
+    )
+
+
 def login(
-    db: Session, settings: Settings, username: str, password: str, ip: str, old_token: str | None
-) -> tuple[str, UserSession]:
-    """Returns the cookie value and the session. Failures are committed, so that they count."""
+    db: Session,
+    settings: Settings,
+    username: str,
+    password: str,
+    ip: str,
+    old_token: str | None,
+    device_cookie: str | None = None,
+) -> tuple[str, UserSession, str]:
+    """Returns the session cookie, the session and the device cookie. Attempts are counted before the check."""
     name = username.strip().lower()
-    since = now() - timedelta(minutes=settings.login_window_minutes)
-    db.execute(delete(LoginAttempt).where(LoginAttempt.at < since))
-    by_name = db.scalar(select(func.count()).where(LoginAttempt.username == name[:64], LoginAttempt.ip == ip)) or 0
-    by_ip = db.scalar(select(func.count()).where(LoginAttempt.ip == ip)) or 0
-    total = db.scalar(select(func.count()).where(LoginAttempt.username == name[:64])) or 0
-    limit = settings.login_max_failures
+    secret = settings.secret_key.get_secret_value()
+    window = timedelta(minutes=settings.login_window_minutes)
     actor = Actor(name[:100] or "(empty)", ip=ip)
-    # The limit over all addresses is wider: it stops distributed guessing but makes locking a user out harder.
-    if by_name >= limit or by_ip >= limit * 4 or total >= limit * 10:
+    user = db.scalar(select(User).where(User.username == name))
+    device = security.known_device(secret, device_cookie, user.id, user.password_hash) if user else None
+    limits = throttle.login_limits(name[:64], ip, device, settings.login_max_failures, window)
+    if wait := throttle.reserve(db, limits, window, now()):
         audit.record(db, actor, "auth.login", outcome="throttled")
         db.commit()
-        raise TooManyRequests(
-            "Too many failed logins. Try again later.",
-            headers={"Retry-After": str(settings.login_window_minutes * 60)},
-        )
-    user = db.scalar(select(User).where(User.username == name))
+        raise _throttled(wait)
     valid = verify_password(user.password_hash if user else None, password)
     if not user or not valid or not user.active:
-        db.add(LoginAttempt(username=name[:64], ip=ip))
         audit.record(db, actor, "auth.login", outcome="failed")
         db.commit()
         raise Unauthenticated("User name or password is wrong", code="login_failed")
-    db.execute(delete(LoginAttempt).where(LoginAttempt.username == name, LoginAttempt.ip == ip))
+    throttle.release(db, limits)
+    throttle.prune(db, window, now())
     if old_token:
         db.execute(delete(UserSession).where(UserSession.id == hash_token(old_token)))
     db.execute(delete(UserSession).where(UserSession.expires_at < now()))
     token, session = create_session(db, settings, user, ip)
     user.last_login_at = now()
     audit.record(db, Actor(user.username, user.id, user.role, ip), "auth.login")
-    return token, session
+    return token, session, security.new_device(secret, user.id, user.password_hash)
 
 
 def create_session(db: Session, settings: Settings, user: User, ip: str) -> tuple[str, UserSession]:
@@ -81,8 +88,12 @@ def find_session(db: Session, settings: Settings, token: str | None) -> UserSess
         db.commit()
         return None
     if moment - session.last_seen_at > timedelta(seconds=30):  # spares a write on every request
-        session.last_seen_at = moment
+        # Not through the object: a sign-out at the same moment deletes the row, and that is no error.
+        touched = update(UserSession).where(UserSession.id == session.id).values(last_seen_at=moment)
+        found = db.execute(touched.returning(UserSession.id)).first()
         db.commit()
+        if found is None:
+            return None
     return session
 
 
@@ -147,21 +158,29 @@ def update_user(
     return user
 
 
-def change_own_password(db: Session, actor: Actor, session: UserSession, current: str, new: str) -> None:
+def change_own_password(
+    db: Session, settings: Settings, actor: Actor, session: UserSession, current: str, new: str
+) -> None:
+    """Attempts are limited per session: a stolen one cannot guess freely, nor block the owner's other sessions."""
     user = session.user
-    since = now() - timedelta(minutes=15)
-    failures = db.scalar(
-        select(func.count()).where(LoginAttempt.at >= since, LoginAttempt.username == f"pw:{user.id}"[:64])
-    )
-    if (failures or 0) >= 5:
-        raise TooManyRequests("Too many wrong passwords. Try again later.")
+    window = timedelta(minutes=settings.login_window_minutes)
+    limits = [throttle.Limit(f"password:{session.id}", settings.login_max_failures, window, True)]
+    if wait := throttle.reserve(db, limits, window, now()):
+        raise _throttled(wait)
     if not verify_password(user.password_hash, current):
-        db.add(LoginAttempt(username=f"pw:{user.id}"[:64], ip=actor.ip))
         audit.record(db, actor, "auth.password_change", "user", user.id, outcome="failed")
         db.commit()
         raise Invalid("The current password is wrong")
+    throttle.release(db, limits)
     if problem := password_problem(new, user.username):
         raise Invalid(problem)
     user.password_hash = hash_password(new)
     db.execute(delete(UserSession).where(UserSession.user_id == user.id, UserSession.id != session.id))
     audit.record(db, actor, "auth.password_change", "user", user.id)
+
+
+def unlock(db: Session, actor: Actor, username: str) -> int:
+    name = username.strip().lower()
+    count = throttle.unlock(db, name[:64])
+    audit.record(db, actor, "auth.unlock", username=name[:100], cleared=count)
+    return count

@@ -876,7 +876,7 @@ wheels = [
 
 [[package]]
 name = "purple-team-platform"
-version = "1.0.0"
+version = "0.2.0.dev1"
 source = { editable = "." }
 dependencies = [
     { name = "alembic" },
@@ -916,7 +916,7 @@ requires-dist = [
     { name = "argon2-cffi", specifier = ">=23.1" },
     { name = "cryptography", specifier = ">=44" },
     { name = "defusedxml", specifier = ">=0.7.1" },
-    { name = "fastapi", specifier = ">=0.115" },
+    { name = "fastapi", specifier = ">=0.121" },
     { name = "google-re2", specifier = ">=1.1" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "jinja2", specifier = ">=3.1.5" },

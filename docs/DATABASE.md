@@ -8,14 +8,19 @@ SQLite by default, PostgreSQL by setting `PTP_DATABASE_URL`. Both use the same m
 |---|---|
 | `0001_initial` | All tables |
 | `0002_audit_append_only` | Triggers that refuse to change or delete rows of `audit_log` |
+| `0003_login_throttle` | Failed sign-ins, for the limits per account and address |
+| `0004_certainty` | Outcome of the execution per run. Lowers stored verdicts that rested on weak links to `POSSIBLY_DETECTED`, and names failed and lost runs as such. `ptp reevaluate` judges stored runs again with the current rules of judgement |
+| `0005_jobs` | Table `jobs` for the background jobs |
+| `0006_agent_delivery` | `agent_jobs`: protocol, acknowledgement, instance and digest of the result |
 
 ## Tables
 
 | Table | Holds |
 |---|---|
-| `users`, `sessions`, `login_attempts` | Accounts (Argon2id), sessions (SHA-256 of the cookie value), failed sign-ins for throttling |
+| `users`, `sessions`, `login_throttle` | Accounts (Argon2id), sessions (SHA-256 of the cookie value), counters of password attempts |
 | `audit_log` | Actor, action, object, outcome, details, address, request id |
-| `lab_targets`, `authorizations`, `agents`, `agent_jobs` | Lab hosts, signed permits (exact text and signature), agents (token hash), jobs and results |
+| `lab_targets`, `authorizations`, `agents`, `agent_jobs` | Lab hosts, signed permits (exact text and signature), agents (token hash), jobs, acknowledgements and results |
+| `jobs` | Background jobs: kind, key, state, attempts, result or error |
 | `simulations`, `simulation_versions` | Definitions; versions are immutable |
 | `atomic_tests` | Atomic Red Team descriptions and digests, no commands |
 | `campaigns`, `runs`, `run_steps` | Runs with window, host, marker, options and the rule versions enabled at the start |
@@ -27,4 +32,8 @@ SQLite by default, PostgreSQL by setting `PTP_DATABASE_URL`. Both use the same m
 | `suggestions` | Drafts, their validation and the decision |
 | `coverage_snapshots` | State of every technique at a point in time |
 
-Times are stored in UTC. There is no automatic deletion: events, alerts and the audit log grow until you remove the data. Back up SQLite with `sqlite3 data/ptp.db ".backup copy.db"`, PostgreSQL with `pg_dump`.
+Times are stored in UTC. There is no automatic deletion: events, alerts and the audit log grow until you remove the data. [OPERATIONS.md](OPERATIONS.md) covers backup, restore and updates.
+
+Migration 0007 adds the single-row workspace_binding table. The first server
+startup binds the whole database to its configured tenant and project. No
+existing data is split or reassigned automatically. Read SECURITY.md first.
