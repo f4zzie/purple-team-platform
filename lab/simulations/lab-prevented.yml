@@ -1,0 +1,18 @@
+id: lab-prevented
+name: Blocked by a control
+description: Lists disks. AppArmor on the lab host refuses to start the program.
+technique: T1082
+platform: linux
+expected_telemetry:
+  - id: start
+    description: Process creation of lsblk
+    category: process_creation
+    match:
+      program: {'Image|endswith': /lsblk}
+expected_detections:
+  - id: alert
+    description: An alert for the discovery command
+    techniques: [T1082]
+    severity: low
+    max_latency_seconds: 300
+lab_agent: {test_id: lab-lsblk, sha256: abb09a043f75976351e29a797bd67f48197f22f8d136f4a0384485369d97bc36}

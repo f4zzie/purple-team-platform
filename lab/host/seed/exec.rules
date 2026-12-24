@@ -1,0 +1,7 @@
+# Every program start. The key is the one that Wazuh's own rules expect.
+-D
+-b 8192
+# A deliberate blind spot, so that the lab also has a test that leaves no telemetry.
+-a never,exit -F arch=b64 -S execve -F exe=/usr/bin/ps
+-a always,exit -F arch=b64 -S execve,execveat -k audit-wazuh-c
+-a always,exit -F arch=b32 -S execve,execveat -k audit-wazuh-c

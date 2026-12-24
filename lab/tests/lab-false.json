@@ -1,0 +1,12 @@
+{
+  "id": "lab-false",
+  "name": "End with an error although nothing blocks it",
+  "technique": "T1082",
+  "platform": "linux",
+  "kind": "discovery",
+  "command": [
+    "/usr/bin/false"
+  ],
+  "cleanup": [],
+  "timeout_seconds": 30
+}

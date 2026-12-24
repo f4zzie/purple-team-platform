@@ -1,0 +1,87 @@
+# An isolated lab: the platform, a real Wazuh manager and indexer, and a small virtual machine with a kernel, an auditd
+# and a Wazuh agent of its own. Start it with lab/run.py; docs/LAB.md explains it. Only for testing, not for operation.
+name: ptp-lab
+
+services:
+  server:
+    container_name: ptp-lab-server
+    build: ..
+    environment:
+      PTP_ENV: dev # plain http inside the lab; the secret below is random all the same
+      PTP_SECRET_KEY: ${PTP_LAB_SECRET:?start the lab with lab/run.py}
+      PTP_HOST: 0.0.0.0
+      PTP_ALLOWED_HOSTS: 127.0.0.1,localhost,server.ptp-lab.test
+      PTP_WAZUH_INDEXER_URL: https://indexer.ptp-lab.test:9200
+      PTP_WAZUH_INDEXER_USER: admin
+      PTP_WAZUH_INDEXER_PASSWORD: ${PTP_LAB_INDEXER_PASSWORD:?}
+      PTP_WAZUH_CA_FILE: /certs/ca.pem
+    volumes: ["server:/app/data", "./state/certs/ca.pem:/certs/ca.pem:ro"]
+    ports: ["127.0.0.1:${PTP_LAB_PORT:-8111}:8101"]
+    networks:
+      lab: { aliases: [server.ptp-lab.test] }
+      front:
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    pids_limit: 200
+
+  manager:
+    container_name: ptp-lab-manager
+    image: wazuh/wazuh-manager:4.14.12@sha256:f7886406c49da4aa4fe3636f3e9e2d564c8b97c45e72c28d6c73f011114a2290
+    environment:
+      INDEXER_URL: https://indexer.ptp-lab.test:9200
+      INDEXER_USERNAME: admin
+      INDEXER_PASSWORD: ${PTP_LAB_INDEXER_PASSWORD:?}
+      FILEBEAT_SSL_VERIFICATION_MODE: full
+      SSL_CERTIFICATE_AUTHORITIES: /etc/ssl/root-ca.pem
+      SSL_CERTIFICATE: /etc/ssl/filebeat.pem
+      SSL_KEY: /etc/ssl/filebeat.key
+    volumes:
+      - ./manager/ossec.conf:/wazuh-config-mount/etc/ossec.conf:ro
+      - ./manager/local_rules.xml:/wazuh-config-mount/etc/rules/local_rules.xml:ro
+      - ./state/certs/ca.pem:/etc/ssl/root-ca.pem:ro
+      - ./state/certs/node.pem:/etc/ssl/filebeat.pem:ro
+      - ./state/certs/node.key:/etc/ssl/filebeat.key:ro
+    networks:
+      lab: { aliases: [manager.ptp-lab.test] }
+    mem_limit: 1200m
+    pids_limit: 500
+
+  indexer:
+    container_name: ptp-lab-indexer
+    image: wazuh/wazuh-indexer:4.14.12@sha256:0f2510adb97bd9fb7032138728c4cb71bc296824f6f399a7fd3412ff37b5dfcf
+    profiles: [indexer]
+    environment: { OPENSEARCH_JAVA_OPTS: "-Xms384m -Xmx384m" }
+    volumes:
+      - ./state/certs/ca.pem:/usr/share/wazuh-indexer/config/certs/root-ca.pem:ro
+      - ./state/certs/node.pem:/usr/share/wazuh-indexer/config/certs/node.pem:ro
+      - ./state/certs/node.key:/usr/share/wazuh-indexer/config/certs/node.key:ro
+      - ./state/opensearch.yml:/usr/share/wazuh-indexer/config/opensearch.yml:ro
+      - ./state/internal_users.yml:/usr/share/wazuh-indexer/config/opensearch-security/internal_users.yml:ro
+    networks:
+      lab: { aliases: [indexer.ptp-lab.test] }
+    mem_limit: 1100m
+    pids_limit: 500
+
+  host:
+    container_name: ptp-lab-host
+    build: { context: .., dockerfile: lab/host/Dockerfile }
+    profiles: [host]
+    devices: [/dev/kvm]
+    group_add: ["${PTP_LAB_KVM_GID:-0}"]
+    volumes: ["./state/agent:/lab/agent:ro", "host:/var/lib/vm"]
+    networks: [lab]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 900m
+    pids_limit: 200
+
+networks:
+  lab: { internal: true } # no way out: neither the virtual machine nor Wazuh can reach the internet
+  front:
+
+volumes:
+  server:
+  host:

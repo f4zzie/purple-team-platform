@@ -1,0 +1,18 @@
+id: lab-detected
+name: Seen and reported
+description: Prints the user id. The manager has a rule for it.
+technique: T1033
+platform: linux
+expected_telemetry:
+  - id: start
+    description: Process creation of id
+    category: process_creation
+    match:
+      program: {'Image|endswith': /id}
+expected_detections:
+  - id: alert
+    description: An alert for the discovery command
+    techniques: [T1033]
+    severity: low
+    max_latency_seconds: 300
+lab_agent: {test_id: linux-id, sha256: fd70a777df7b8ed28f4beb3cc4b48f48ed70cc29170b26170c21ae8cb742c4f6}

@@ -332,10 +332,18 @@ def fetch_wazuh(settings: Settings, run: Run) -> ParseResult:
     start, end = run.started_at - timedelta(minutes=5), min(run.ended_at + timedelta(hours=1), now())
     try:
         with wazuh_client(settings) as client:
-            documents = client.archives(run.host, start, end) + client.alerts(run.host, start, end)
+            archives, alerts = client.archives(run.host, start, end), client.alerts(run.host, start, end)
     except OutboundError as exc:
         raise UpstreamFailed(f"Wazuh: {exc}") from exc
-    return normalize.parse(json.dumps(documents), "wazuh") if documents else ParseResult()
+    result = normalize.parse(json.dumps(alerts), "wazuh") if alerts else ParseResult()
+    if archives:
+        everything = normalize.parse(json.dumps(archives), "wazuh")
+        result.records += everything.records
+        result.events += everything.events
+        result.errors += everything.errors
+        result.error_count += everything.error_count
+        # Only the alert index proves that an alert was raised. Archives name the rule in either case.
+    return result
 
 
 def store_wazuh(db: Session, actor: Actor, run_id: str, parsed: ParseResult) -> IngestBatch:
