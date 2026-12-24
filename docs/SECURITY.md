@@ -21,7 +21,7 @@ What must be true before a test really runs:
 - If the server is taken over, an attacker can trigger only what the owner of each host has allowed there.
 
 ## Application
-- **Passwords**: Argon2id, 12 characters or more, no default account. Failed sign-ins are limited per name and address, per address, and per name.
+- **Passwords**: Argon2id, 12 characters or more, no default account. Attempts are limited, see [Login limits](#login-limits).
 - **Sessions**: random, stored as a hash, `HttpOnly`, `SameSite=Strict`, `Secure` and `__Host-` outside `dev`; idle and absolute expiry; renewed at sign-in; ended by a change of role, state or password.
 - **CSRF**: a token in a header for every change.
 - **Roles**: every route names its minimum role. A test lists all routes and calls each without a session and with every role.
@@ -39,3 +39,24 @@ Uploaded telemetry can contain personal data and secrets from command lines. It 
 
 ## Reporting a problem
 Do not open a public issue with details of a vulnerability. Contact the maintainers of your copy privately.
+
+## Login limits
+
+Every attempt is counted in one atomic database statement **before** the password is checked, so parallel requests
+cannot pass a limit together. A refused attempt is not checked, gets status 429 with `Retry-After`, and does not
+prolong the wait. Known and unknown names get the same answers.
+
+| Counted per | Free attempts | Longest wait |
+|---|---|---|
+| Name and address | 5 | 15 minutes |
+| Address, all names | 20 | 5 minutes |
+| Name, all addresses | 50 | 1 minute |
+| Browser that signed in before | 5 | 15 minutes |
+
+The first wait is 30 seconds and doubles with each further failure. A signed cookie marks a browser after a successful
+login. It only selects its own counter, so strangers cannot lock out somebody who uses a known browser. It ends after
+90 days or with a new password.
+
+What remains: during a distributed attack on one name, its owner may have to wait up to a minute in a *new* browser.
+Users who share the address of an attacker wait as well, if their browser is new. `ptp unlock NAME` on the host ends the
+waits of a name. IPv6 addresses count per /64 network.

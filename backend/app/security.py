@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import secrets
+import time
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
@@ -15,6 +17,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 MIN_PASSWORD = 12
+DEVICE_DAYS = 90
 _hasher = PasswordHasher()  # Argon2id with the library's RFC 9106 parameters
 _DUMMY = _hasher.hash(secrets.token_urlsafe(16))
 
@@ -49,6 +52,29 @@ def new_token() -> str:
 def hash_token(token: str) -> str:
     """Tokens carry 256 random bits, so a plain hash is enough."""
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _device_mac(secret: str, owner: str, body: str) -> str:
+    return hmac.new(secret.encode(), f"device|{owner}|{body}".encode(), hashlib.sha256).hexdigest()
+
+
+def new_device(secret: str, user_id: object, password_hash: str) -> str:
+    """Marks a browser that signed in. It grants nothing except its own login limit, and ends with the password."""
+    body = f"{int(time.time())}.{secrets.token_urlsafe(12)}"
+    return f"{body}.{_device_mac(secret, f'{user_id}|{password_hash}', body)}"
+
+
+def known_device(secret: str, cookie: str | None, user_id: object, password_hash: str) -> str | None:
+    """The identifier inside a genuine, recent device cookie of this very user."""
+    issued, _, rest = (cookie or "")[:200].partition(".")
+    nonce, _, mac = rest.partition(".")
+    if not (issued.isascii() and issued.isdigit() and nonce):
+        return None
+    if not hmac.compare_digest(
+        mac.encode(), _device_mac(secret, f"{user_id}|{password_hash}", f"{issued}.{nonce}").encode()
+    ):
+        return None
+    return nonce if time.time() - int(issued) < DEVICE_DAYS * 86400 else None
 
 
 class Signer:

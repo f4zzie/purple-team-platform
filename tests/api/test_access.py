@@ -140,8 +140,9 @@ def test_cookie_is_secure_and_host_bound_outside_dev(database_url: str, tmp_path
     )
     with TestClient(create_app(settings), base_url="https://127.0.0.1") as client:
         answer = client.post("/api/v1/auth/login", json={"username": "admin1", "password": PASSWORD})
-        assert answer.headers["set-cookie"].startswith("__Host-ptp_session=")
-        assert "; Secure" in answer.headers["set-cookie"]
+        cookies = answer.headers.get_list("set-cookie")
+        assert {c.split("=")[0] for c in cookies} == {"__Host-ptp_session", "__Host-ptp_device"}
+        assert all("; Secure" in c and "HttpOnly" in c and "SameSite=strict" in c for c in cookies)
         assert client.get("/api/v1/auth/me").status_code == 200
 
 

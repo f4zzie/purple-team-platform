@@ -7,8 +7,9 @@ from pydantic import Field
 from sqlalchemy import select
 
 from backend.app.api.common import AwareDatetime, Body, Filter, Limit, Offset, Uuid, page, pick
-from backend.app.deps import Admin, Config, CurrentSession, Db, Viewer, client_ip, cookie_name
+from backend.app.deps import Admin, Config, CurrentSession, Db, Viewer, client_ip, cookie_name, device_cookie_name
 from backend.app.models import AuditEntry, User, UserSession
+from backend.app.security import DEVICE_DAYS
 from backend.app.services import audit, auth
 from backend.app.services.audit import Actor
 
@@ -45,8 +46,24 @@ def _me(session: UserSession) -> dict[str, Any]:
 @router.post("/auth/login")
 def login(body: Login, request: Request, response: Response, db: Db, settings: Config) -> dict[str, Any]:
     name = cookie_name(settings)
-    token, session = auth.login(
-        db, settings, body.username, body.password, client_ip(request), request.cookies.get(name)
+    device_name = device_cookie_name(settings)
+    token, session, device = auth.login(
+        db,
+        settings,
+        body.username,
+        body.password,
+        client_ip(request),
+        request.cookies.get(name),
+        request.cookies.get(device_name),
+    )
+    response.set_cookie(
+        device_name,
+        device,
+        max_age=DEVICE_DAYS * 86400,
+        httponly=True,
+        secure=settings.secure_cookies,
+        samesite="strict",
+        path="/",
     )
     response.set_cookie(
         name,
@@ -75,8 +92,8 @@ def logout(session: CurrentSession, request: Request, response: Response, db: Db
 
 
 @router.post("/auth/password", status_code=204)
-def change_password(body: PasswordChange, session: CurrentSession, actor: Viewer, db: Db) -> None:
-    auth.change_own_password(db, actor, session, body.current, body.new)
+def change_password(body: PasswordChange, session: CurrentSession, actor: Viewer, db: Db, settings: Config) -> None:
+    auth.change_own_password(db, settings, actor, session, body.current, body.new)
 
 
 def _user(user: User) -> dict[str, Any]:

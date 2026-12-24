@@ -13,7 +13,7 @@ SQLite by default, PostgreSQL by setting `PTP_DATABASE_URL`. Both use the same m
 
 | Table | Holds |
 |---|---|
-| `users`, `sessions`, `login_attempts` | Accounts (Argon2id), sessions (SHA-256 of the cookie value), failed sign-ins for throttling |
+| `users`, `sessions`, `login_throttle` | Accounts (Argon2id), sessions (SHA-256 of the cookie value), counters of password attempts |
 | `audit_log` | Actor, action, object, outcome, details, address, request id |
 | `lab_targets`, `authorizations`, `agents`, `agent_jobs` | Lab hosts, signed permits (exact text and signature), agents (token hash), jobs and results |
 | `simulations`, `simulation_versions` | Definitions; versions are immutable |
