@@ -14,6 +14,7 @@ from alembic.script import ScriptDirectory
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.exc import DataError, IntegrityError
+from sqlalchemy.orm.exc import StaleDataError
 from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -22,6 +23,8 @@ from backend.app.api import accounts, evidence, insight, labs, library, validati
 from backend.app.config import ROOT, Settings, get_settings
 from backend.app.db import Database
 from backend.app.security import Signer
+from backend.app.services.jobs import Worker
+from backend.app.services.work import HANDLERS
 
 log = logging.getLogger("ptp.http")
 API = "/api/v1"
@@ -106,7 +109,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         if problem := schema_problem(db):
             raise RuntimeError(problem)
+        app.state.jobs.start()
         yield
+        app.state.jobs.stop()
         db.engine.dispose()
 
     app = FastAPI(
@@ -118,6 +123,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.settings, app.state.db = settings, db
+    app.state.jobs = Worker(db, settings, HANDLERS)
     app.state.signer = Signer(settings.secret_key.get_secret_value())
     errors.install(app)
     api = APIRouter(prefix=API)
@@ -134,9 +140,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(BodyLimit, large=settings.max_upload_bytes)
     app.middleware("http")(_observe)
 
+    @app.exception_handler(StaleDataError)
     @app.exception_handler(IntegrityError)
-    async def conflict(_: Request, exc: IntegrityError) -> JSONResponse:
-        log.warning("integrity error", extra={"error": str(exc.orig)})
+    async def conflict(_: Request, exc: IntegrityError | StaleDataError) -> JSONResponse:
+        """Also when something was deleted by another request while this one worked with it."""
+        log.warning("integrity error", extra={"error": str(getattr(exc, "orig", exc))})
         return JSONResponse(errors.error_body("conflict", "The change conflicts with existing data"), 409)
 
     @app.exception_handler(DataError)

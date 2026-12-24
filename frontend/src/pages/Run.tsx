@@ -1,10 +1,10 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { post } from "../api";
+import { finished, isOpen, post } from "../api";
 import { Timeline } from "../charts";
 import { plural, seconds, words } from "../format";
-import { useAction, useApi, useApp, useRole, useTitle } from "../hooks";
-import type { Failure, Ingested, RuleFinding, RunAlert, RunDetail, TelemetryCheck, VerdictDetail } from "../types";
+import { useAction, useApi, useApp, usePolling, useRole, useTitle } from "../hooks";
+import type { Failure, Job, RuleFinding, RunAlert, RunDetail, TelemetryCheck, VerdictDetail } from "../types";
 import { Button, Dialog, Empty, ErrorBox, Facts, Load, OriginTag, PageHead, Panel, Table, Technique, Time } from "../ui";
 import { Chain, EXECUTION, VerdictIcon, VERDICTS } from "../verdict";
 import { describeFaults, EventDialog, ExplanationTree, RunState, SimulationLink } from "./shared";
@@ -16,13 +16,9 @@ export function RunPage() {
   const { id = "" } = useParams();
   const run = useApi<RunDetail>(`/runs/${id}`);
   useTitle(run.data ? `Run: ${run.data.simulation_name}` : "Run");
-  const waiting = run.data && WAITING.includes(run.data.status) && run.data.mode === "agent";
-  const { reload } = run;
-  useEffect(() => {
-    if (!waiting) return;
-    const timer = setInterval(reload, 5000);
-    return () => clearInterval(timer);
-  }, [waiting, reload]);
+  const waiting = run.data !== undefined && WAITING.includes(run.data.status) && run.data.mode === "agent";
+  const judging = isOpen(run.data?.job);
+  usePolling(waiting || judging, run.reload, judging ? 1 : 5);
   return <Load from={run}>{(r) => <Content r={r} reload={run.reload} />}</Load>;
 }
 
@@ -32,13 +28,18 @@ function Content({ r, reload }: { r: RunDetail; reload: () => void }) {
   const [event, setEvent] = useState("");
   const [alert, setAlert] = useState<RunAlert>();
   const act = useAction(async (path: string, text: string) => {
-    await post(`/runs/${r.id}/${path}`);
-    notify(text);
-    reload();
+    const { job } = await post<{ job: Job | null }>(`/runs/${r.id}/${path}`);
+    try {
+      await finished(job);
+      notify(text);
+    } finally {
+      reload();
+    }
   });
   const pull = useAction(async () => {
-    const batch = await post<Ingested>(`/runs/${r.id}/wazuh`);
-    notify(`Wazuh delivered ${plural(batch.events, "new event")} and ${plural(batch.alerts, "new alert")}`);
+    const { job } = await post<{ job: Job }>(`/runs/${r.id}/wazuh`);
+    const got = (await finished(job))?.result;
+    notify(`Wazuh delivered ${plural(got?.events ?? 0, "new event")} and ${plural(got?.alerts ?? 0, "new alert")}`);
     reload();
   });
   const waiting = WAITING.includes(r.status);
@@ -81,6 +82,9 @@ function Content({ r, reload }: { r: RunDetail; reload: () => void }) {
           </div>
         )}
         {waiting && r.mode === "agent" && <p className="info-box" role="status">Waiting for the agent. This page refreshes by itself.</p>}
+
+        {isOpen(r.job) && <p className="info-box" role="status">This run is being judged{r.verdict !== null && " again"}. This page refreshes by itself.</p>}
+        {r.job?.state === "failed" && !act.error && !pull.error && <p className="error-box" role="alert">Judging this run failed: {r.job.error}</p>}
 
         {r.verdicts.map((v) => <VerdictCard key={v.id} v={v} onEvent={setEvent} />)}
 

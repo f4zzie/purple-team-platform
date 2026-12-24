@@ -89,6 +89,17 @@ Detection rate = (detected + late) / judged. Possible detections are in the deno
 
 ATT&CK coverage follows the same rule: `validated_detected` needs a confirmed detection. A technique with nothing but weak evidence is `possibly_detected`, one that a control stopped is `validated_prevented`. The overview counts the latest verdict of each expectation, so repeating a run does not shift the rate. Synthetic and lab data never share a figure.
 
+## Background jobs
+`services/jobs.py` holds the queue, a table with the states queued, running, done and failed; `services/work.py` holds what the jobs do. One thread per server process works them off.
+
+- Requests only store data and a job, in one transaction. The commit wakes the worker.
+- A judgement reads and computes first and writes last. SQLite has one writer at a time, so signing in and ingesting go on while a run is judged.
+- Evidence that arrives while a run is being judged creates a new job, because the running one has already read the old state.
+- Every job can be repeated: judging replaces its own rows, telemetry is recognised by its id, and a campaign skips the runs it has.
+- A run that is deleted meanwhile makes the job fail with a reason, not the server.
+
+The time for one judgement grows in proportion to the events in the window. `scripts/benchmark_engine.py` measures it, [TESTING.md](TESTING.md) has the figures.
+
 ## Sigma
 pySigma parses the YAML; validation, compilation and evaluation are our own. Supported: selections as maps and lists, keywords, `and`, `or`, `not`, parentheses, `1 of`, `any of`, `all of`, wildcards and escaping, `null`, and the modifiers `contains`, `startswith`, `endswith`, `all`, `cased`, `re` (with `i`, `m`, `s`), `cidr`, `base64`, `base64offset`, `utf16` and its variants, `windash`, `exists`, `fieldref`, `lt`, `lte`, `gt`, `gte`. Regular expressions run on RE2, whose run time is linear.
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 import secrets
 from collections import Counter
 from collections.abc import Sequence
-from datetime import timedelta
+from datetime import datetime, timedelta
 from statistics import median
 from typing import Any
 
@@ -12,11 +12,12 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.app.config import Settings
-from backend.app.errors import Invalid, NotFound
+from backend.app.errors import Conflict, Invalid, NotFound
 from backend.app.models import Campaign, Run, VerdictRow, now
-from backend.app.services import audit
+from backend.app.services import audit, catalog, rules
 from backend.app.services.audit import Actor
-from backend.app.services.runs import SyntheticOptions, run_synthetic
+from backend.app.services.runs import SyntheticOptions, check_synthetic, evaluate_run, run_synthetic
+from backend.app.services.runs import get as get_run
 from engine.verdicts import FOUND, GAP, MISSED, NO_STATEMENT, Verdict
 
 SPACING = timedelta(minutes=10)
@@ -38,7 +39,6 @@ def get(db: Session, campaign_id: str) -> Campaign:
 
 def create(
     db: Session,
-    settings: Settings,
     actor: Actor,
     name: str,
     items: Sequence[CampaignItem],
@@ -47,9 +47,14 @@ def create(
     seed: int | None = None,
     parent_id: str | None = None,
 ) -> Campaign:
-    """Run several simulations one after another in synthetic time. The seed makes it repeatable."""
+    """Store the plan. Everything that could refuse a run is checked now, before the first one is generated."""
     if not items:
         raise Invalid("Choose at least one simulation")
+    for item in items:
+        simulation = catalog.get(db, item.simulation_id)
+        if simulation.archived:
+            raise Conflict(f"The simulation '{simulation.id}' is archived")
+        check_synthetic(catalog.parse(catalog.current_version(db, simulation).source), item.options)
     campaign = Campaign(
         name=name,
         description=description,
@@ -61,33 +66,49 @@ def create(
     )
     db.add(campaign)
     db.flush()
-    start = now() - SPACING * len(items)
-    for index, item in enumerate(items):
-        run_synthetic(
-            db,
-            settings,
-            actor,
-            item.simulation_id,
-            item.options,
-            campaign.seed + index,
-            host=item.host,
-            started_at=start + SPACING * index,
-            campaign_id=campaign.id,
-        )
     audit.record(db, actor, "campaign.run", "campaign", campaign.id, runs=len(items), parent=parent_id)
     return campaign
 
 
-def rerun(db: Session, settings: Settings, actor: Actor, campaign_id: str, name: str = "") -> Campaign:
+def start_time(campaign: Campaign) -> datetime:
+    """The simulations follow each other in synthetic time, and the last one is over now."""
+    return now() - SPACING * len(campaign.items)
+
+
+def run_item(
+    db: Session, actor: Actor, campaign_id: str, index: int, start: datetime, enabled_rules: dict[str, Any]
+) -> tuple[str, bool]:
+    """Generate one run of the campaign, unless it exists already. Returns its id and whether it was judged.
+
+    All runs use the rules that were enabled when the campaign began, even if somebody changes them meanwhile.
+    """
+    campaign = get(db, campaign_id)
+    item, moment = CampaignItem.model_validate(campaign.items[index]), start + SPACING * index
+    run = db.scalar(select(Run).where(Run.campaign_id == campaign_id, Run.started_at == moment))
+    if run is None:
+        run = run_synthetic(
+            db, actor, item.simulation_id, item.options, campaign.seed + index, host=item.host, started_at=moment,
+            campaign_id=campaign_id, enabled_rules=enabled_rules,
+        )  # fmt: skip
+    return run.id, run.evaluated_at is not None
+
+
+def run_all(db: Session, settings: Settings, actor: Actor, campaign: Campaign) -> None:
+    """The whole campaign in the caller's transaction, for the command line."""
+    start, enabled = start_time(campaign), rules.snapshot(db)
+    for index in range(len(campaign.items)):
+        run_id, _ = run_item(db, actor, campaign.id, index, start, enabled)
+        evaluate_run(db, settings, get_run(db, run_id))
+
+
+def rerun(db: Session, actor: Actor, campaign_id: str, name: str = "") -> Campaign:
     """The same simulations, faults and seed, but with the rules that are enabled now."""
     old = get(db, campaign_id)
-    items = [CampaignItem.model_validate(i) for i in old.items]
     return create(
         db,
-        settings,
         actor,
         name or f"{old.name} (re-run)"[:300],
-        items,
+        [CampaignItem.model_validate(i) for i in old.items],
         description=f"Re-run of '{old.name}' with the rules enabled at that time.",
         seed=old.seed,
         parent_id=old.id,
@@ -136,8 +157,10 @@ def verdict_rows(db: Session, campaign_id: str) -> list[tuple[Run, VerdictRow]]:
     return [(run, row) for run, row in db.execute(query)]
 
 
-def run_counts(db: Session, ids: Sequence[str]) -> dict[str, int]:
+def run_counts(db: Session, ids: Sequence[str], judged: bool = False) -> dict[str, int]:
     query = select(Run.campaign_id, func.count()).where(Run.campaign_id.in_(ids)).group_by(Run.campaign_id)
+    if judged:
+        query = query.where(Run.evaluated_at.is_not(None))
     return {str(i): n for i, n in db.execute(query)}
 
 
@@ -156,6 +179,9 @@ def compare(db: Session, before_id: str, after_id: str) -> dict[str, Any]:
     before, after = get(db, before_id), get(db, after_id)
     if before.id == after.id:
         raise Invalid("Choose two different campaigns")
+    counts = run_counts(db, [before.id, after.id], judged=True)
+    if unfinished := [c.name for c in (before, after) if counts.get(c.id, 0) < len(c.items)]:
+        raise Conflict(f"Not all runs of '{unfinished[0]}' are judged yet", code="unfinished")
     left, right = _keyed(verdict_rows(db, before.id)), _keyed(verdict_rows(db, after.id))
     items = []
     for key in sorted(left.keys() | right.keys()):

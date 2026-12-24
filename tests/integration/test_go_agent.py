@@ -170,7 +170,14 @@ class Lab:
         )
 
     def run(self, run_id: str) -> dict[str, Any]:
-        return self.http.get(f"/runs/{run_id}").raise_for_status().json()  # type: ignore[no-any-return]
+        """The run, once the background job that judges it is over."""
+        deadline = time.monotonic() + 30
+        while True:
+            run: dict[str, Any] = self.http.get(f"/runs/{run_id}").raise_for_status().json()
+            if not run["job"] or run["job"]["state"] in ("done", "failed"):
+                return run
+            assert time.monotonic() < deadline, "the run was not judged in time"
+            time.sleep(0.05)
 
 
 @pytest.fixture

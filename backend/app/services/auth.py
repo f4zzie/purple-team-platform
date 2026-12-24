@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from backend.app import security
@@ -88,8 +88,12 @@ def find_session(db: Session, settings: Settings, token: str | None) -> UserSess
         db.commit()
         return None
     if moment - session.last_seen_at > timedelta(seconds=30):  # spares a write on every request
-        session.last_seen_at = moment
+        # Not through the object: a sign-out at the same moment deletes the row, and that is no error.
+        touched = update(UserSession).where(UserSession.id == session.id).values(last_seen_at=moment)
+        found = db.execute(touched.returning(UserSession.id)).first()
         db.commit()
+        if found is None:
+            return None
     return session
 
 

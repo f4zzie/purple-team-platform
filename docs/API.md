@@ -16,6 +16,17 @@ Every error has one shape:
 
 401 not signed in, 403 role or CSRF token, 404 unknown object, 409 conflict with the present state, 413 too large, 422 invalid input, 429 too many sign-in attempts (with `Retry-After`), 502 Wazuh or GitHub did not answer properly. Rejected input is described but not repeated in the answer.
 
+429 with the code `busy` means that 100 jobs are waiting already.
+
+## Background jobs
+Judging a run, fetching from Wazuh and running a campaign can take longer than a request should. These routes store what is to be done and answer at once. The answer has a `job` (or `null` if nothing is to be done):
+
+```json
+{"id": "...", "kind": "evaluate", "state": "queued", "done": 0, "total": 1, "result": null, "error": "", "...": "..."}
+```
+
+Ask `GET /jobs/{id}` until `state` is `done` or `failed`; `error` says why it failed. Until then a run keeps its former verdict, or has none. The same request repeated before the job starts joins the waiting job. A job that is interrupted by a restart runs again, at most three times; a campaign continues with the first missing run.
+
 ## Lists
 `limit` and `offset` page through `{"items", "total"}`. `origin` is `synthetic` or `lab`; the two are never mixed in one figure.
 
@@ -71,6 +82,8 @@ The answer is the run with its verdict, here `TELEMETRY_MISSING`, and the eviden
 | GET | `/ingest-tokens` | admin |  |
 | POST | `/ingest-tokens` | admin | name* |
 | POST | `/ingest-tokens/{token_id}/revoke` | admin |  |
+| GET | `/jobs` | viewer | state, limit, offset |
+| GET | `/jobs/{job_id}` | viewer |  |
 | GET | `/lab/public-key` | analyst |  |
 | GET | `/meta` | viewer |  |
 | GET | `/openapi.json` | viewer |  |

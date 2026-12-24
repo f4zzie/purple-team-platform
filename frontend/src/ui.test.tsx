@@ -1,13 +1,13 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, get, post, setCsrf, setSignedOutHandler, url } from "./api";
+import { ApiError, finished, get, post, setCsrf, setSignedOutHandler, url } from "./api";
 import { Funnel } from "./charts";
 import { percent, plural, seconds, time, words } from "./format";
 import { useAction, useApi } from "./hooks";
 import { newId } from "./pages/Rules";
 import { describeFaults, ExplanationTree, NO_FAULTS } from "./pages/shared";
-import type { Metrics, VerdictName } from "./types";
+import type { Job, Metrics, VerdictName } from "./types";
 import { Button, Diff, ErrorBox, Load } from "./ui";
 import { Chain, chainOf, VERDICT_ORDER, VERDICTS } from "./verdict";
 
@@ -192,4 +192,26 @@ describe("evidence", () => {
 it("makes valid version 4 ids without crypto.randomUUID", () => {
   expect(newId()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   expect(newId()).not.toBe(newId());
+});
+
+describe("background jobs", () => {
+  const job = (state: Job["state"], error = ""): Job => ({ id: "j", kind: "evaluate", label: "", state, done: 0, total: 1, error, result: null });
+  const answers = (...states: Job[]) => vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(states.shift()))));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("asks until the job is over", async () => {
+    answers(job("queued"), job("running"), job("done"));
+    expect((await finished(job("queued")))?.state).toBe("done");
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+  it("asks nothing when there is no job or it is over already", async () => {
+    answers();
+    expect(await finished(null)).toBeNull();
+    expect((await finished(job("done")))?.state).toBe("done");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("turns a failed job into an error with the server's reason", async () => {
+    answers(job("failed", "The run was deleted while it was judged"));
+    await expect(finished(job("queued"))).rejects.toThrow("The run was deleted while it was judged");
+  });
 });

@@ -28,6 +28,15 @@ export interface RunRow {
   clock_skew_seconds: number | null; agent_pid: number | null; authorization_id: string | null;
   execution: Execution | null; verdict: VerdictName | null; evaluated_at: string | null; created_at: string; created_by: string;
 }
+/** Work the server does after it has answered: judging runs, fetching from Wazuh, running campaigns. */
+export interface Job {
+  id: string; kind: string; label: string; state: "queued" | "running" | "done" | "failed"; done: number; total: number;
+  error: string; result: JobResult | null;
+}
+export interface JobResult {
+  events?: number; alerts?: number;
+  evaluated?: { run_id: string; before: VerdictName | null; after: VerdictName | null; error: string | null }[];
+}
 
 export interface ChainLink { link: string; state: "ok" | "broken" | "skipped" | "unknown" | "failed" | "prevented" }
 export interface Failure {
@@ -98,6 +107,7 @@ export interface Accepted extends Suggestion {
 }
 
 export interface RunDetail extends RunRow {
+  job: Job | null;
   campaign_name: string | null;
   simulation: { technique: string; technique_name: string; tactics: string[]; platform: string; description: string };
   findings: {
@@ -143,6 +153,7 @@ export interface Campaign {
 }
 export interface CampaignListItem extends Campaign { runs: number; metrics: Metrics }
 export interface CampaignDetail extends Campaign {
+  job: Job | null;
   items: { simulation_id: string; host: string; options: SyntheticOptions }[]; metrics: Metrics;
   verdicts: (VerdictRow & { host: string; started_at: string; options: Record<string, unknown> })[];
   reruns: { id: string; name: string; created_at: string }[]; open_suggestions: number;
@@ -219,9 +230,7 @@ export interface Batch {
   alerts: number; duplicates: number; error_count: number; errors: { record: number; message: string }[];
   created_by: string;
 }
-export interface Ingested extends Batch {
-  evaluated: { run_id: string; before: VerdictName | null; after: VerdictName | null; error: string | null }[];
-}
+export interface Ingested extends Batch { job: Job | null }
 export interface SourceRow {
   data_origin: Origin; host: string; source: string; service: string | null; events: number;
   first_event_at: string; last_event_at: string; last_ingest_at: string;

@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { post } from "../api";
+import { finished, isOpen, post } from "../api";
 import { percent, plural, seconds, words } from "../format";
-import { useAction, useApi, useApp, useParam, useRole, useTitle } from "../hooks";
-import type { CampaignDetail, CampaignListItem, Change, Comparison, Page, Side } from "../types";
+import { useAction, useApi, useApp, useParam, usePolling, useRole, useTitle } from "../hooks";
+import type { CampaignDetail, CampaignListItem, Change, Comparison, Job, Page, Side } from "../types";
 import { Button, Dialog, Empty, ErrorBox, Facts, Input, Load, OriginTag, PageHead, Pager, Panel, Select, Table, Technique, Time } from "../ui";
 import { Chain, chainOf, Verdict } from "../verdict";
 import { describeFaults, MetricsPanel, SimulationLink } from "./shared";
@@ -48,6 +48,7 @@ export function CampaignPage() {
   const [again, setAgain] = useState(false);
   const analyst = useRole("analyst");
   useTitle(data.data?.name ?? "Campaign");
+  usePolling(isOpen(data.data?.job), data.reload, 1.5);
   return (
     <Load from={data}>
       {(c) => (
@@ -58,6 +59,8 @@ export function CampaignPage() {
             <a className="btn plain" href={`/api/v1/reports/campaign/${c.id}`} target="_blank" rel="noreferrer">Report</a>
           </PageHead>
           <div className="stack">
+            {c.job && isOpen(c.job) && <p className="info-box" role="status">{c.job.done} of {plural(c.job.total, "run")} done. The figures below are not complete yet; this page refreshes by itself.</p>}
+            {c.job?.state === "failed" && <p className="error-box" role="alert">The campaign stopped after {plural(c.job.done, "run")}: {c.job.error} The figures below are not complete.</p>}
             <Facts items={[
               ["Data", <OriginTag key="o" origin={c.data_origin} />],
               ["Created", <Time key="t" value={c.created_at} />],
@@ -99,7 +102,8 @@ function Rerun({ c, onClose }: { c: CampaignDetail; onClose: () => void }) {
   const { notify } = useApp();
   const [name, setName] = useState(`${c.name} (re-run)`);
   const run = useAction(async () => {
-    const created = await post<{ id: string }>(`/campaigns/${c.id}/rerun`, { name });
+    const created = await post<{ id: string; job: Job }>(`/campaigns/${c.id}/rerun`, { name });
+    await finished(created.job);
     notify("The campaign ran again");
     navigate(`/campaigns/compare?before=${c.id}&after=${created.id}`);
   });
