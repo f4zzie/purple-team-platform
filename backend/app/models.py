@@ -225,7 +225,11 @@ class AgentJob(Base):
     status: Mapped[str] = mapped_column(String(16), index=True)  # queued | sent | done | expired
     created_at: Mapped[datetime] = mapped_column(default=now)
     expires_at: Mapped[datetime]
+    protocol: Mapped[int] = mapped_column(default=1)  # from 2 on the agent executes nothing without acknowledgement
+    acknowledged_at: Mapped[datetime | None]
+    instance: Mapped[str | None] = mapped_column(String(64))  # which copy of the agent has the job
     result: Mapped[dict[str, Any] | None]
+    result_digest: Mapped[str | None] = mapped_column(String(64))
 
 
 class Job(Base):

@@ -40,4 +40,6 @@ Wazuh stores events that raised no alert only if `<logall_json>yes</logall_json>
 | `max_output_bytes` | 65536 (at most 1 MiB) | Output kept per test |
 | `poll_seconds` | 10 | Pause between polls |
 
+The agent keeps three things beside `state_file`: `<state_file>.lock` (one agent at a time), `<state_file>.outbox/` (results that the server has not confirmed; `*.rejected` are results it refused), and the state itself with the agent's instance id. Do not copy them to another host.
+
 Unknown keys are an error. On Unix, the configuration, token and allow-list must not be writable by group or others.

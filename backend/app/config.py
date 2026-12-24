@@ -13,6 +13,10 @@ ROOT = Path(__file__).resolve().parents[2]
 _DEV_SECRET = "development-only-secret-do-not-use-elsewhere"
 
 
+def _guessable(secret: str) -> bool:
+    return len(secret) < 32 or secret == _DEV_SECRET or len(set(secret)) < 10
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="PTP_", env_file=".env", extra="ignore")
 
@@ -53,11 +57,16 @@ class Settings(BaseSettings):
         secret = self.secret_key.get_secret_value()
         if self.env == "dev" and not secret:
             self.secret_key = SecretStr(_DEV_SECRET)
-        elif self.env != "dev" and (len(secret) < 32 or secret == _DEV_SECRET or len(set(secret)) < 10):
+        elif self.env != "dev" and _guessable(secret):
             raise ValueError(
                 "PTP_SECRET_KEY must be a random value of at least 32 characters; run 'ptp init' to create one"
             )
         return self
+
+    @property
+    def guessable_secret(self) -> bool:
+        """Possible in `dev` only. The key that signs jobs for lab agents is derived from this secret."""
+        return _guessable(self.secret_key.get_secret_value())
 
     @property
     def secure_cookies(self) -> bool:

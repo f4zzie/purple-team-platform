@@ -34,5 +34,6 @@
 - One background worker per server process judges one run after another. Meant for one team, not for continuous ingestion of a whole network. While it computes, other requests are answered, but share the processor with it.
 - No deletion or retention of events in the interface, no single sign-on, no second factor, no notifications.
 - Behind a proxy every client has the proxy's address, so sign-in limits per address apply to all together.
-- An authorisation that is revoked does not stop a job the agent has already fetched; such a job expires after 15 minutes.
+- Revoking an authorisation stops every test that has not begun. A test that is already running continues to its time limit.
+- If the lab host loses its disk, or somebody deletes the agent's state directory, results that were not delivered are lost and the run stays at `no_result`.
 - The interface is in English only; times are shown in UTC.

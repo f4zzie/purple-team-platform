@@ -6,12 +6,13 @@ The server can only name a test and its digest. Commands exist on the agent alon
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from backend.app.config import Settings
@@ -27,6 +28,8 @@ from engine.events import host_key
 
 HOSTNAME = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9\-]{0,62})(\.[A-Za-z0-9][A-Za-z0-9\-]{0,62})*$")
 JOB_LIFETIME = timedelta(minutes=15)
+LATE_RESULTS = timedelta(days=7)  # the agent keeps a result just as long
+CLOCK_TOLERANCE = timedelta(minutes=2)
 MAX_AUTHORIZATION = timedelta(days=31)
 
 
@@ -150,7 +153,18 @@ def authorization_problem(row: Authorization | None, signer: Signer, hostname: s
 # --- agents and tokens --------------------------------------------------------------------------
 
 
-def add_agent(db: Session, actor: Actor, name: str, target_id: str) -> tuple[Agent, str]:
+def require_own_secret(settings: Settings) -> None:
+    """An agent executes what is signed with the server's key, so nobody else may be able to compute that key."""
+    if settings.guessable_secret:
+        raise Forbidden(
+            "Lab agents need a secret of your own: the present one is the published development secret or too simple. "
+            "Run 'ptp init', or set PTP_SECRET_KEY to a random value of at least 32 characters, and start again.",
+            code="development_secret",
+        )
+
+
+def add_agent(db: Session, settings: Settings, actor: Actor, name: str, target_id: str) -> tuple[Agent, str]:
+    require_own_secret(settings)
     target = db.get(LabTarget, target_id)
     if target is None or not target.active:
         raise Invalid("Choose an active lab target")
@@ -199,9 +213,17 @@ def revoke_ingest_token(db: Session, actor: Actor, token_id: str) -> IngestToken
 
 
 def start_agent_run(
-    db: Session, signer: Signer, actor: Actor, sim_id: str, agent_id: str, mode: str, authorization_id: str | None
+    db: Session,
+    settings: Settings,
+    signer: Signer,
+    actor: Actor,
+    sim_id: str,
+    agent_id: str,
+    mode: str,
+    authorization_id: str | None,
 ) -> Run:
     """Queue a test. `dry_run` only checks the chain; `execute` needs a signed authorisation."""
+    require_own_secret(settings)
     agent = db.get(Agent, agent_id)
     if agent is None or agent.revoked_at is not None:
         raise NotFound("No such active agent")
@@ -238,7 +260,8 @@ def start_agent_run(
 
 def poll(db: Session, settings: Settings, signer: Signer, agent: Agent, hello: dict[str, Any]) -> dict[str, str] | None:
     """Give the agent its next job as a signed envelope."""
-    actor = Actor(f"agent:{agent.name}"[:100], agent.id)
+    require_own_secret(settings)
+    actor = _actor(agent)
     agent.last_seen_at, agent.version = now(), hello["version"]
     agent.reported_hostname, agent.execute_enabled = hello["hostname"], hello["execute_enabled"]
     agent.clock_skew_seconds = round((hello["agent_time"] - now()).total_seconds(), 3)
@@ -248,9 +271,12 @@ def poll(db: Session, settings: Settings, signer: Signer, agent: Agent, hello: d
         )
         db.commit()
         raise Forbidden("This token belongs to another host", code="wrong_host")
-    query = select(AgentJob).where(
-        AgentJob.agent_id == agent.id, AgentJob.status == "queued", AgentJob.expires_at > now()
-    )
+    protocol = hello.get("protocol") or 1
+    state = AgentJob.status == "queued"
+    if protocol >= 2:
+        # The answer to the last poll was lost: without an acknowledgement this agent has executed nothing.
+        state |= (AgentJob.status == "sent") & AgentJob.acknowledged_at.is_(None) & (AgentJob.protocol >= 2)
+    query = select(AgentJob).where(AgentJob.agent_id == agent.id, state, AgentJob.expires_at > now())
     job = db.scalars(query.order_by(AgentJob.created_at).limit(1).with_for_update(skip_locked=True)).first()
     if job is None:
         return None
@@ -281,10 +307,50 @@ def poll(db: Session, settings: Settings, signer: Signer, agent: Agent, hello: d
         "authorization": auth,
     }
     payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
-    job.status, run.status = "sent", "sent"
-    step(db, run, "send", f"Signed job handed to agent '{agent.name}'")
+    again = job.status == "sent"
+    job.status, run.status, job.protocol = "sent", "sent", protocol
+    step(db, run, "send", f"Signed job handed to agent '{agent.name}'{' again' if again else ''}")
     audit.record(db, actor, "run.agent_send", "run", run.id, test=job.test_id, mode=job.mode)
     return {"payload": base64.b64encode(payload).decode(), "signature": signer.sign(payload)}
+
+
+def acknowledge(db: Session, settings: Settings, signer: Signer, agent: Agent, job_id: str, instance: str) -> None:
+    """The agent's last question before it executes. Repeating it is harmless; a second copy of the agent is refused."""
+    job = db.scalar(select(AgentJob).where(AgentJob.id == job_id, AgentJob.agent_id == agent.id))
+    if job is None:
+        raise NotFound("No such job")
+    run = get(db, job.run_id)
+    if job.mode == "execute" and job.status == "sent" and job.acknowledged_at is None:
+        row = db.get(Authorization, run.authorization_id) if run.authorization_id else None
+        problem = authorization_problem(row, signer, agent.target.hostname, definition_of(db, run).technique)
+        if not agent.target.active:
+            problem = "The lab target was deactivated"
+        if problem:
+            _fail(db, settings, run, job, "refused", f"Withdrawn by the server: {problem}.")
+            audit.record(db, _actor(agent), "run.agent_withheld", "run", run.id, outcome="refused", reason=problem)
+            db.commit()
+            raise Conflict(problem, code="not_authorized")
+    # One statement decides, so two copies of the agent cannot both get the job.
+    claim = update(AgentJob).where(
+        AgentJob.id == job.id,
+        AgentJob.status == "sent",
+        AgentJob.acknowledged_at.is_(None),
+        AgentJob.expires_at > now(),
+    )
+    if db.execute(claim.values(acknowledged_at=now(), instance=instance).returning(AgentJob.id)).first():
+        run.status = "running"
+        step(db, run, "acknowledge", f"Agent '{agent.name}' has the job")
+        return
+    db.refresh(job)
+    if job.status == "sent" and job.acknowledged_at is not None and job.instance == instance:
+        return
+    if job.status == "sent" and job.acknowledged_at is not None:
+        raise Conflict("Another copy of this agent has the job", code="taken")
+    raise Conflict("The job is over", code="job_over")
+
+
+def _actor(agent: Agent) -> Actor:
+    return Actor(f"agent:{agent.name}"[:100], agent.id)
 
 
 def _fail(db: Session, settings: Settings, run: Run, job: AgentJob, status: str, reason: str) -> None:
@@ -294,43 +360,78 @@ def _fail(db: Session, settings: Settings, run: Run, job: AgentJob, status: str,
     evaluate_run(db, settings, run)
 
 
-def report(db: Session, settings: Settings, agent: Agent, job_id: str, result: dict[str, Any]) -> Run:
-    """Take the agent's result. Its clock is corrected by the offset measured with this very request."""
+def _digest(result: dict[str, Any]) -> str:
+    """The same result sent again has another sending time, and nothing else differs."""
+    body = {k: (v.astimezone(UTC).isoformat() if isinstance(v, datetime) else v) for k, v in result.items()}
+    body.pop("agent_time", None)
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+
+
+def report(db: Session, settings: Settings, agent: Agent, job_id: str, result: dict[str, Any]) -> bool:
+    """Take the agent's result. True when the very same one was stored before, which is a success for the agent.
+
+    Its clock is corrected by the offset measured with this very request.
+    """
     job = db.scalar(select(AgentJob).where(AgentJob.id == job_id, AgentJob.agent_id == agent.id).with_for_update())
     if job is None:
         raise NotFound("No such job")
-    if job.status != "sent":
-        raise Conflict("The job is not waiting for a result")
+    digest = _digest(result)
     run = get(db, job.run_id)
+    if _known_result(job, digest):
+        return True
+    late = job.status == "expired" and run.status == "no_result" and now() < job.expires_at + LATE_RESULTS
+    if job.status != "sent" and not late:
+        raise Conflict("The job is not waiting for a result")
     skew = (result["agent_time"] - now()).total_seconds()
     status = result["status"]
-    run.clock_skew_seconds = round(skew, 3) if abs(skew) >= 1 else None
-    shift = timedelta(seconds=skew if run.clock_skew_seconds is not None else 0)
+    clock_error = round(skew, 3) if abs(skew) >= 1 else None
+    shift = timedelta(seconds=skew if clock_error is not None else 0)
     start, end = result["started_at"] - shift, result["ended_at"] - shift
     if not job.created_at - timedelta(minutes=1) <= start <= end <= now() + timedelta(minutes=1):
         raise Invalid("The reported times lie outside the life of the job")
+    if status in ATTEMPTED and start > job.expires_at + CLOCK_TOLERANCE:
+        raise Invalid("The test was started after the job had expired")
     if status == "completed" and job.mode != "execute":
         raise Invalid("A dry-run job cannot have been executed")
+    # One statement decides, so the same result sent twice at once is stored once.
+    claim = update(AgentJob).where(AgentJob.id == job.id, AgentJob.status == job.status)
+    if not db.execute(claim.values(status="done", result_digest=digest).returning(AgentJob.id)).first():
+        db.refresh(job)
+        if _known_result(job, digest):
+            return True
+        raise Conflict("The job is not waiting for a result")
+    run.clock_skew_seconds = clock_error
     run.started_at, run.ended_at = start, end
     run.agent_pid, run.launcher_pid = result.get("pid") or None, result.get("launcher_pid") or None
-    job.status = "done"
     job.result = {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in result.items()}
-    run.status = status
+    # What the agent cannot say either stays unknown; it must not look like a test that did not run.
+    run.status = "no_result" if status == "unknown" else status
     detail = result.get("detail") or ""
     texts = {
         "dry_run": f"Dry run: nothing was executed. {detail}",
         "refused": f"The agent refused ({result.get('reason') or 'no reason'}): {detail}",
         "timeout": f"The test was stopped: {detail}",
         "failed": f"The test failed: {detail}" if run.agent_pid else f"The program could not be started: {detail}",
+        "unknown": f"The agent does not know how the test ended: {detail}",
         "completed": "",
     }
     run.status_reason = texts[status].strip()
+    if late:
+        step(db, run, "late_result", "The result arrived after the job had expired")
     step(db, run, "result", run.status_reason or f"Exit code {result.get('exit_code')}",
          "ok" if status in ("completed", "dry_run") else "failed")  # fmt: skip
-    audit.record(db, Actor(f"agent:{agent.name}"[:100], agent.id), "run.agent_result", "run", run.id, status=status,
-                 reason=result.get("reason"))  # fmt: skip
+    audit.record(db, _actor(agent), "run.agent_result", "run", run.id, status=status, reason=result.get("reason"),
+                 late=late)  # fmt: skip
     if status in ATTEMPTED:  # never refused for a full queue: the result exists only once
         evaluate_later(db, SYSTEM, [run.id], "Judge a run of the lab agent", limited=False)
     else:
         evaluate_run(db, settings, run)  # without evidence there is nothing to load or compute
-    return run
+    return False
+
+
+def _known_result(job: AgentJob, digest: str) -> bool:
+    if job.status != "done" or job.result_digest is None:
+        return False
+    if job.result_digest != digest:
+        raise Conflict("Another result of this job was accepted already", code="other_result")
+    return True

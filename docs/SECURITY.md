@@ -10,10 +10,12 @@ What must be true before a test really runs:
 | Role analyst or admin | Job signed with the server key pinned in `agent.json` |
 | Host registered, active, confirmed as lab | Addressed to this agent, not expired, not seen before |
 | Agent's token belongs to that host | Own host name (and address, if set) inside the local scope |
-| Authorisation signed, valid now, not revoked, covers host and technique; checked when the job is queued and when it is sent | Authorisation covers this host and the technique of the **local** definition, valid now |
+| Authorisation signed, valid now, not revoked, covers host and technique; checked when the job is queued, when it is sent, and when the agent acknowledges it | Authorisation covers this host and the technique of the **local** definition, valid now |
 | Test known, with its digest | Definition present locally, its digest equals the job's and is on the local allow-list |
 | | `execute` is `true`, and the user is not root unless `allow_root` |
 
+- The key that signs jobs is derived from the server's secret. While the server runs without a secret of its own (possible with `PTP_ENV=dev`), that key is public. The server then refuses to register agents, to queue jobs for them and to hand jobs out, and an agent refuses a configuration with that key.
+- A job is executed at most once: the agent writes each step to its disk first and asks the server for permission right before the start.
 - No message carries a command. The agent decodes strictly: a job with an extra field is refused as malformed.
 - The agent starts programs directly, never through a shell, with a small environment, a time limit, an output limit and cleanup, and stops the whole process group at the limit.
 - Definitions shipped for the agent only read or print information (`id`, `uname`, `ps`, `ip addr`, `echo`, `whoami`, `systeminfo`, `ipconfig`).
