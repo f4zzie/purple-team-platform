@@ -99,9 +99,9 @@ def agents(_: Viewer, db: Db) -> list[dict[str, Any]]:
 
 
 @router.post("/agents", status_code=201)
-def add_agent(body: NewAgent, actor: Admin, db: Db, signer: Sign) -> dict[str, Any]:
+def add_agent(body: NewAgent, actor: Admin, db: Db, settings: Config, signer: Sign) -> dict[str, Any]:
     """The token is shown once; only its hash is stored."""
-    row, token = lab.add_agent(db, actor, body.name, body.target_id)
+    row, token = lab.add_agent(db, settings, actor, body.name, body.target_id)
     return _agent(row) | {"token": token, "server_public_key": signer.public_key}
 
 
@@ -140,10 +140,16 @@ class Hello(Body):
     platform: str = Field(max_length=16)
     execute_enabled: bool
     agent_time: AwareDatetime
+    protocol: int = Field(default=1, ge=1, le=100)
+    instance: str = Field(default="", max_length=64)
+
+
+class Acknowledgement(Body):
+    instance: str = Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
 
 
 class Result(Body):
-    status: Literal["completed", "failed", "timeout", "dry_run", "refused"]
+    status: Literal["completed", "failed", "timeout", "dry_run", "refused", "unknown"]
     reason: str = Field(default="", max_length=100)
     detail: str = Field(default="", max_length=4000)
     exit_code: int | None = Field(default=None, ge=-(2**31), le=2**32)
@@ -163,6 +169,15 @@ def poll(body: Hello, agent: CurrentAgent, db: Db, settings: Config, signer: Sig
     return envelope if envelope else Response(status_code=204)
 
 
-@router.post("/agent/jobs/{job_id}/result", status_code=204)
-def result(job_id: Uuid, body: Result, agent: CurrentAgent, db: Db, settings: Config) -> None:
-    lab.report(db, settings, agent, job_id, body.model_dump())
+@router.post("/agent/jobs/{job_id}/ack", status_code=204)
+def acknowledge(
+    job_id: Uuid, body: Acknowledgement, agent: CurrentAgent, db: Db, settings: Config, signer: Sign
+) -> None:
+    """Asked right before the execution. Any answer but a success means: do not execute."""
+    lab.acknowledge(db, settings, signer, agent, job_id, body.instance)
+
+
+@router.post("/agent/jobs/{job_id}/result")
+def result(job_id: Uuid, body: Result, agent: CurrentAgent, db: Db, settings: Config) -> dict[str, bool]:
+    """Can be repeated until it succeeds. `duplicate`: this result was stored before."""
+    return {"accepted": True, "duplicate": lab.report(db, settings, agent, job_id, body.model_dump())}

@@ -21,6 +21,7 @@ ZERO = "00000000-0000-4000-8000-000000000000"
 PUBLIC = {("GET", "/api/v1/health"), ("POST", "/api/v1/auth/login")}
 TOKEN_ONLY = {
     ("POST", "/api/v1/agent/poll"),
+    ("POST", "/api/v1/agent/jobs/{job_id}/ack"),
     ("POST", "/api/v1/agent/jobs/{job_id}/result"),
     ("POST", "/api/v1/telemetry/ingest"),
 }

@@ -12,6 +12,7 @@ import threading
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -330,3 +331,126 @@ def test_only_a_control_that_names_the_process_makes_it_prevented(lab: Lab) -> N
     mine = lab.run(order)
     assert (mine["status"], mine["execution"], mine["verdict"]) == ("failed", "PREVENTED", "PREVENTED")
     assert "AppArmor blocked the test" in mine["verdicts"][0]["summary"]
+
+
+# --- a bad network and crashes ------------------------------------------------------------------
+
+
+class Relay:
+    """Stands between agent and server and spoils chosen requests."""
+
+    def __init__(self, target: str):
+        relay, self.lose, self.refuse, self.seen = self, dict[str, int](), dict[str, int](), list[str]()
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                kind = self.path.rsplit("/", 1)[-1]
+                relay.seen.append(kind)
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                if relay.refuse.get(kind, 0) > 0:
+                    relay.refuse[kind] -= 1
+                    self.send_error(503)
+                    return
+                headers = {n: self.headers[n] for n in ("Authorization", "Content-Type")}
+                answer = httpx.post(f"{target}{self.path}", content=body, headers=headers, timeout=20)
+                if relay.lose.get(kind, 0) > 0:  # the server has done its work, but nobody hears of it
+                    relay.lose[kind] -= 1
+                    self.connection.close()
+                    return
+                self.send_response(answer.status_code)
+                self.send_header("Content-Length", str(len(answer.content)))
+                self.end_headers()
+                self.wfile.write(answer.content)
+
+            def log_message(self, *_: Any) -> None:
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+@pytest.fixture
+def relay(url: str) -> Iterator[Relay]:
+    relay = Relay(url)
+    yield relay
+    relay.server.shutdown()
+    relay.server.server_close()
+
+
+def counted(lab: Lab, tmp_path: Path) -> tuple[str, Path]:
+    """A test that leaves one empty file per execution, so that a second execution cannot hide."""
+    traces = tmp_path / "traces"
+    traces.mkdir()
+    name = "linux-count-" + tmp_path.name.replace("_", "-").lower()[-12:]
+    return lab.install(name, ["/usr/bin/mktemp", "-p", str(traces), "{marker}.XXXXXX"]), traces
+
+
+@not_root
+def test_lost_answers_do_not_repeat_the_test(lab: Lab, relay: Relay, tmp_path: Path) -> None:
+    """Finding P4: the server had the request, but its answer never arrived."""
+    test, traces = counted(lab, tmp_path)
+    order = lab.order("execute", lab.authorize(), test)
+    relay.lose = {"poll": 1, "ack": 1, "result": 1}
+    first = lab.poll(execute=True, server_url=relay.url)
+    assert first.returncode == 1, "the job was on its way when the connection broke"
+    assert lab.poll(execute=True, server_url=relay.url).returncode == 0
+    assert relay.seen == ["poll", "poll", "ack", "ack", "result", "result"]
+    run = lab.run(order)
+    assert (run["status"], run["execution"]) == ("completed", "EXECUTED")
+    assert [s["name"] for s in run["steps"]].count("result") == 1
+    assert len(list(traces.iterdir())) == 1
+
+
+@not_root
+def test_a_result_outlives_an_outage_and_a_restart(lab: Lab, relay: Relay, tmp_path: Path) -> None:
+    test, traces = counted(lab, tmp_path)
+    order = lab.order("execute", lab.authorize(), test)
+    relay.refuse = {"result": 4}
+    assert lab.poll(execute=True, server_url=relay.url).returncode == 1
+    assert lab.run(order)["status"] == "running"
+    [stored] = (lab.dir / "state.json.outbox").iterdir()
+    assert stored.stat().st_mode & 0o077 == 0
+    assert lab.poll(execute=True, server_url=relay.url).returncode == 0
+    run = lab.run(order)
+    assert (run["status"], run["agent_pid"] is not None) == ("completed", True)
+    assert list((lab.dir / "state.json.outbox").iterdir()) == []
+    assert len(list(traces.iterdir())) == 1
+
+
+@not_root
+def test_a_killed_agent_reports_that_it_does_not_know(lab: Lab) -> None:
+    test = lab.install("linux-long-test", ["/usr/bin/sleep", "20"])
+    order = lab.order("execute", lab.authorize(), test)
+    lab.write("agent.json", json.dumps(lab.config | {"execute": True}))
+    agent = subprocess.Popen(
+        [lab.binary, "-config", lab.dir / "agent.json", "-once"], stderr=subprocess.DEVNULL, start_new_session=True
+    )
+    deadline = time.monotonic() + 20
+    while '"started"' not in (path.read_text() if (path := lab.dir / "state.json").exists() else ""):
+        assert time.monotonic() < deadline, "the test did not start"
+        time.sleep(0.05)
+    agent.kill()
+    agent.wait()
+    assert lab.poll(execute=True).returncode == 0
+    run = lab.run(order)
+    assert (run["status"], run["execution"], run["verdict"]) == ("no_result", "UNKNOWN", "INSUFFICIENT_EVIDENCE")
+    assert "was stopped while the test was running" in run["status_reason"]
+
+
+@not_root
+def test_two_copies_of_an_agent_execute_once(lab: Lab, tmp_path: Path) -> None:
+    test, traces = counted(lab, tmp_path)
+    copy = tmp_path / "copy"
+    shutil.copytree(lab.dir, copy)
+    lab.order("execute", lab.authorize(), test)
+    (copy / "agent.json").write_text(json.dumps(lab.config | {"execute": True}))
+    (copy / "agent.json").chmod(0o600)
+    lab.write("agent.json", json.dumps(lab.config | {"execute": True}))
+    running = [
+        subprocess.Popen([lab.binary, "-config", d / "agent.json", "-once"], stderr=subprocess.DEVNULL)
+        for d in (lab.dir, copy)
+    ]
+    for process in running:
+        process.wait(timeout=60)
+    assert len(list(traces.iterdir())) == 1

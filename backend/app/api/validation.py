@@ -155,8 +155,10 @@ def external_run(body: ExternalRunBody, actor: Analyst, db: Db) -> dict[str, Any
 
 
 @router.post("/runs/agent", status_code=201)
-def agent_run(body: AgentRunBody, actor: Analyst, db: Db, signer: Sign) -> dict[str, Any]:
-    run = lab.start_agent_run(db, signer, actor, body.simulation_id, body.agent_id, body.mode, body.authorization_id)
+def agent_run(body: AgentRunBody, actor: Analyst, db: Db, settings: Config, signer: Sign) -> dict[str, Any]:
+    run = lab.start_agent_run(
+        db, settings, signer, actor, body.simulation_id, body.agent_id, body.mode, body.authorization_id
+    )
     return _run_answer(db, run)
 
 

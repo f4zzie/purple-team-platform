@@ -125,3 +125,39 @@ A scenario generates the events of the behaviour, benign noise, and the alerts o
 
 ## Agent protocol
 The agent polls. A job is a signed text (Ed25519) that names a test id, the digest of its definition, the run's marker, a mode, an expiry and, for an execution, the signed authorisation. [SECURITY.md](SECURITY.md) lists what each side checks. Jobs expire after 15 minutes.
+
+```mermaid
+sequenceDiagram
+    participant S as Server
+    participant A as Agent
+    participant D as Agent's disk
+    A->>S: poll
+    S-->>A: signed job
+    A->>A: check signature, scope, digest, expiry
+    A->>D: accepted
+    A->>S: ack (instance)
+    S-->>A: 204, or 409: do not execute
+    A->>D: started
+    A->>A: run the test once
+    A->>D: result in the outbox, then finished
+    loop until the server answers
+        A->>S: result
+    end
+    S-->>A: accepted (or duplicate)
+```
+
+Every request can be repeated, because an answer can get lost after the server has done its work:
+
+| What goes wrong | What happens |
+|---|---|
+| The answer to a poll is lost | The job was never acknowledged, so nothing ran. The server hands it out again |
+| The server cannot be reached for the acknowledgement | Nothing is executed. The run ends as refused, `not_acknowledged` |
+| Two copies of an agent use one token | The first acknowledgement gets the job, the other copy gets 409 |
+| The permit is revoked after the job was fetched | The acknowledgement is refused, nothing is executed |
+| The result cannot be delivered | It stays in the outbox beside the state file, also across restarts, and is sent again with growing pauses for 7 days |
+| The answer to a result is lost | The same result is sent again; the server recognises it by its digest and stores nothing twice. A *different* result for the same job is refused |
+| The agent is killed before the test starts | "Refused, interrupted": nothing was executed |
+| The agent is killed while the test runs | "Unknown": the test may have done its work. It is not repeated |
+| No result arrives | The run shows `no_result` and execution `UNKNOWN`, not a failed test. A result that arrives later replaces it |
+
+A result is accepted late only if the test began before the job expired. Agents of version 1.0 know no acknowledgement; the server hands each job to them only once.

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -20,7 +22,7 @@ const (
 	marker = "ptp-0123456789ab"
 )
 
-var now = time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+var now = time.Now().UTC()
 
 type bench struct {
 	t       *testing.T
@@ -29,6 +31,8 @@ type bench struct {
 	host    Host
 	private ed25519.PrivateKey
 	state   *State
+	agent   *Agent
+	server  *fakeServer
 }
 
 // newBench installs one harmless echo test and a scope that contains the fictitious host "lab-01".
@@ -45,11 +49,29 @@ func newBench(t *testing.T) *bench {
 		AgentID: "agent-1", TestsDir: dir, Scope: Scope{Hostnames: []string{"lab-*"}, CIDRs: []string{"10.10.20.0/24"}},
 		MaxTimeoutSeconds: 5, MaxOutputBytes: 1000, publicKey: public, allowed: map[string]string{},
 	}
-	b.state, err = OpenState(filepath.Join(dir, "state.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	b.cfg.StateFile = filepath.Join(dir, "state.json")
+	b.server = newFakeServer(t)
+	b.cfg.ServerURL = b.server.URL
+	b.restart()
 	return b
+}
+
+// restart opens the files again, as a new process would.
+func (b *bench) restart() {
+	b.t.Helper()
+	client, err := NewClient(b.cfg)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	client.pause = time.Millisecond
+	if b.state, err = OpenState(b.cfg.StateFile); err != nil {
+		b.t.Fatal(err)
+	}
+	outbox, err := OpenOutbox(b.cfg.StateFile)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	b.agent = &Agent{cfg: b.cfg, client: client, state: b.state, outbox: outbox, logger: slog.New(slog.DiscardHandler)}
 }
 
 func (b *bench) install(change func(*Definition)) string {
@@ -92,11 +114,24 @@ func (b *bench) sign(payload []byte) Envelope {
 func (b *bench) handle(job Job) Result {
 	b.t.Helper()
 	payload, _ := json.Marshal(job)
-	_, result, err := Handle(b.sign(payload), b.cfg, b.host, b.state, now)
+	if err := b.agent.handle(context.Background(), b.sign(payload), b.host); err != nil {
+		b.t.Fatal(err)
+	}
+	return b.waiting(job.JobID)
+}
+
+// waiting reads the result that would be sent to the server.
+func (b *bench) waiting(id string) Result {
+	b.t.Helper()
+	data, err := os.ReadFile(b.agent.outbox.name(id))
 	if err != nil {
 		b.t.Fatal(err)
 	}
-	return result
+	item := parcel{}
+	if err := json.Unmarshal(data, &item); err != nil {
+		b.t.Fatal(err)
+	}
+	return item.Result
 }
 
 func TestDryRunIsTheDefault(t *testing.T) {
@@ -180,9 +215,9 @@ func TestRefusesUnsignedForeignAndChangedJobs(t *testing.T) {
 		"foreign key":     {Payload: good.Payload, Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(foreignKey, payload))},
 		"changed payload": {Payload: base64.StdEncoding.EncodeToString(changed), Signature: good.Signature},
 	} {
-		id, result, _ := Handle(envelope, b.cfg, b.host, b.state, now)
-		if id != "" || result.Reason != "bad_signature" {
-			t.Fatalf("%s: got %+v", name, result)
+		plan := Check(envelope, b.cfg, b.host, b.state, now)
+		if plan.JobID != "" || plan.Execute || plan.Result.Reason != "bad_signature" {
+			t.Fatalf("%s: got %+v", name, plan)
 		}
 	}
 }
@@ -194,29 +229,31 @@ func TestSignedCommandIsRejected(t *testing.T) {
 	payload, _ := json.Marshal(b.job(b.install(nil)))
 	for _, extra := range []string{`"command":["/bin/sh","-c","id"],`, `"cleanup":["/bin/sh"],`, `"args":["x"],`} {
 		smuggled := []byte("{" + extra + string(payload[1:]))
-		_, result, _ := Handle(b.sign(smuggled), b.cfg, b.host, b.state, now)
-		if result.Status != "refused" || result.Reason != "malformed" {
-			t.Fatalf("%s: got %+v", extra, result)
+		plan := Check(b.sign(smuggled), b.cfg, b.host, b.state, now)
+		if plan.Execute || plan.Result.Status != "refused" || plan.Result.Reason != "malformed" {
+			t.Fatalf("%s: got %+v", extra, plan)
 		}
 	}
 }
 
-func TestReplayIsRefusedAcrossRestarts(t *testing.T) {
+func TestAJobIsNeverHandledTwice(t *testing.T) {
 	b := newBench(t)
 	job := b.job(b.install(nil))
 	if first := b.handle(job); first.Status != "dry_run" {
 		t.Fatalf("got %+v", first)
 	}
-	if again := b.handle(job); again.Reason != "replayed" {
-		t.Fatalf("got %+v", again)
+	for range 2 { // in the same process and after a restart
+		if again := b.handle(job); again.Status != "dry_run" {
+			t.Fatalf("the repeated job replaced the result: %+v", again)
+		}
+		payload, _ := json.Marshal(job)
+		if plan := Check(b.sign(payload), b.cfg, b.host, b.state, now); plan.Execute || plan.Result.Reason != "replayed" {
+			t.Fatalf("got %+v", plan)
+		}
+		b.restart()
 	}
-	reopened, err := OpenState(b.state.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b.state = reopened
-	if later := b.handle(job); later.Reason != "replayed" {
-		t.Fatalf("got %+v", later)
+	if n := b.server.count("/ack"); n != 1 {
+		t.Fatalf("%d acknowledgements", n)
 	}
 }
 
@@ -335,8 +372,9 @@ func TestConfigRefusals(t *testing.T) {
 		"bad network": func(c map[string]any) {
 			c["scope"] = map[string]any{"hostnames": []string{"a"}, "cidrs": []string{"x"}}
 		},
-		"bad key":     func(c map[string]any) { c["server_public_key"] = "AAAA" },
-		"unknown key": func(c map[string]any) { c["exceute"] = true },
+		"bad key":         func(c map[string]any) { c["server_public_key"] = "AAAA" },
+		"development key": func(c map[string]any) { c["server_public_key"] = developmentKey },
+		"unknown key":     func(c map[string]any) { c["exceute"] = true },
 	} {
 		if _, err := LoadConfig(writeConfig(t, change)); err == nil {
 			t.Errorf("%s was accepted", name)

@@ -7,6 +7,7 @@ the same tests run on PostgreSQL, where the copy is made with CREATE DATABASE ..
 from __future__ import annotations
 
 import os
+import secrets
 import shutil
 import time
 import uuid
@@ -91,7 +92,8 @@ def settings(database_url: str, tmp_path: Path) -> Settings:
 
 
 def make_settings(**values: Any) -> Settings:
-    return Settings(_env_file=None, **{"env": "dev", "log_level": "ERROR", **values})  # type: ignore[call-arg]
+    defaults = {"env": "dev", "log_level": "ERROR", "secret_key": secrets.token_urlsafe(48)}
+    return Settings(_env_file=None, **{**defaults, **values})  # type: ignore[call-arg]
 
 
 @pytest.fixture

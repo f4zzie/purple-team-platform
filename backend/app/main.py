@@ -123,6 +123,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.settings, app.state.db = settings, db
+    if settings.guessable_secret:
+        logging.getLogger("ptp").warning("the secret is guessable; lab agents are refused. Run 'ptp init'")
     app.state.jobs = Worker(db, settings, HANDLERS)
     app.state.signer = Signer(settings.secret_key.get_secret_value())
     errors.install(app)

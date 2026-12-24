@@ -402,6 +402,8 @@ def expire_jobs(db: Session, settings: Settings) -> None:
         run = get(db, job.run_id)
         if job.status == "queued":
             status, reason = "expired", "The agent never fetched the job."
+        elif job.protocol >= 2 and job.acknowledged_at is None:
+            status, reason = "expired", "The agent never confirmed the job, so it did not execute it."
         else:  # it may have run, so this is not the same as "not executed"
             status, reason = "no_result", "The agent fetched the job but sent no result."
         job.status, run.status, run.status_reason, run.ended_at = "expired", status, reason, job.expires_at
