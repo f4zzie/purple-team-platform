@@ -1,9 +1,9 @@
 # Limitations
 
 ## Not tested live
-- **Wazuh**: the client was tested against a local TLS server that imitates the indexer and the manager, never against a real Wazuh.
+- **Wazuh**: the lookup was tested with a real Wazuh 4.14.12 in a small lab with one Linux host ([LAB.md](LAB.md)), not with an existing installation, other versions, or a daily volume. The list of agents from the manager was tested against an imitation only.
 - **Windows**: no Windows host was available. The Windows agent compiles; its process isolation was not run. Windows and Sysmon parsing was tested with the events that SigmaHQ publishes.
-- **Agent execution**: only with harmless test programs (`echo`, `false`) on Linux. The other definitions were checked, not run.
+- **Agent execution**: only with harmless programs (`echo`, `false`, `id`, `uname`, `ps`, `lsblk`) on Linux. The other definitions were checked, not run.
 - **macOS**, reverse proxies and browsers other than Chromium were not tested.
 
 ## Sigma
@@ -13,10 +13,12 @@
 
 ## Verdicts
 - "Alert not raised" and "telemetry missing" are only as good as the import. If the SIEM's archive is not imported, a rule's silence looks like a gap.
+- Events that reach Wazuh late are missing at first. Then the answer is "insufficient evidence"; look up the run again later.
+- An uploaded Wazuh archive shows alerts from rule level 3 on, Wazuh's default. With another `log_alert_level`, upload `alerts.json` or use the lookup.
 - The Wazuh lookup compares the agent name or the computer name with the run's host exactly.
 - Without a marker in the command line, attribution rests on host and time. Such a run can reach "possibly detected", never "detected", even if the alert was real.
 - Prevention is recognised only from the controls named in [ARCHITECTURE.md](ARCHITECTURE.md). A product that blocks without writing such a record, or whose record is not imported, shows up as "ran, but failed".
-- Block records were tested with fixtures in the documented formats, not with a control that really blocked something.
+- Only AppArmor was tested with a control that really blocked a program. The other block records were tested with fixtures in the documented formats.
 - A single denied file access (AppArmor, SELinux) is shown but not taken as proof that the program was stopped.
 - Synthetic runs on one host in the same seconds share their window, as on a real host. A dropped source can then appear as "partial", because another run delivered it. A campaign spaces its runs apart.
 - An event that is already stored as synthetic is not stored again as lab data, and the other way round.
@@ -34,6 +36,8 @@
 - One background worker per server process judges one run after another. Meant for one team, not for continuous ingestion of a whole network. While it computes, other requests are answered, but share the processor with it.
 - No deletion or retention of events in the interface, no single sign-on, no second factor, no notifications.
 - Behind a proxy every client has the proxy's address, so sign-in limits per address apply to all together.
+- One administrator can both sign an authorisation and start the test. There is no rule that two people must agree.
+- Every signed-in user can read the raw telemetry, which can contain secrets from command lines.
 - Revoking an authorisation stops every test that has not begun. A test that is already running continues to its time limit.
 - If the lab host loses its disk, or somebody deletes the agent's state directory, results that were not delivered are lost and the run stays at `no_result`.
 - The interface is in English only; times are shown in UTC.

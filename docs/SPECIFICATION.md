@@ -51,4 +51,4 @@ Where the product differs from the text above, or makes it more exact:
 - The seed fixes behaviour, noise and delays, not process ids and record numbers. Otherwise one run's events could fill a gap in another.
 - "Two points in time" are compared as two campaigns or as two coverage snapshots.
 - Additional tables: login_throttle, agent_jobs, ingest_tokens, ingest_batches, atomic_tests, run_events, run_alerts. See [DATABASE.md](DATABASE.md).
-- Not done live: Wazuh and Windows hosts. See [LIMITATIONS.md](LIMITATIONS.md).
+- Wazuh was tested live in a small Linux lab ([LAB.md](LAB.md)), Windows hosts were not. See [LIMITATIONS.md](LIMITATIONS.md).

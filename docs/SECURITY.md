@@ -37,10 +37,10 @@ What must be true before a test really runs:
 Uploaded telemetry can contain personal data and secrets from command lines. It is stored unchanged. Every signed-in user can read it.
 
 ## Checks
-`make audit` runs bandit, pip-audit and npm audit; the latest results are in [TEST_REPORT.md](TEST_REPORT.md).
+`make audit` runs bandit, pip-audit, npm audit, govulncheck and gitleaks; the latest results are in [TEST_REPORT.md](TEST_REPORT.md).
 
 ## Reporting a problem
-Do not open a public issue with details of a vulnerability. Contact the maintainers of your copy privately.
+Do not open a public issue with details of a vulnerability. Use "Report a vulnerability" on the Security tab of the GitHub repository; only the maintainers see it.
 
 ## Login limits
 

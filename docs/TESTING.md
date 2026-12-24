@@ -7,7 +7,11 @@
 | `make test-agent` | The Go agent |
 | `make test-ui` | Interface components (vitest) |
 | `make e2e` | The interface in Chromium against the real server with a fresh database |
-| `make lint`, `make audit` | ruff, mypy, TypeScript; bandit, pip-audit, npm audit |
+| `make lint`, `make audit` | ruff, mypy, TypeScript; bandit, pip-audit, npm audit, govulncheck, gitleaks |
+| `uv run python lab/run.py up`, then `run` | The whole path with a real sensor and a real Wazuh, see [LAB.md](LAB.md). Not part of CI |
+| `scripts/check_containers.sh` | User, file system, privileges and limits of the running containers |
+
+CI (`.github/workflows/ci.yml`) runs these as independent jobs: lint, types, backend, postgres, integration, agent, interface, browser, dependencies, secrets, install, image. A failed browser test uploads its Playwright traces as the artifact `browser-traces`; open them with `npx playwright show-trace FILE`. No failed test is repeated automatically.
 
 `make e2e` needs a Chromium: `npx playwright install chromium` in `frontend/`, or `PTP_CHROMIUM=/path/to/chromium`. It uses port 8101 (`PTP_PORT` changes it), so stop a running server first. `tests/integration/test_go_agent.py` uses the same port (`PTP_TEST_PORT`) and needs Go.
 
@@ -21,6 +25,7 @@
 - **Interface**: all pages with axe (WCAG 2.1 A and AA rules) in light and dark, no sideways scrolling at 390 pixels, keyboard use, loading, error and retry, script errors and policy violations fail any test.
 
 - **Certainty** (`tests/api/test_certainty.py`, `tests/engine/test_prevention.py`): weak evidence stays visible and never counts, an error is not prevention, stored data is lowered by the migration.
+- **Delivery to lab agents** (`integrations/agent/delivery_test.go`, `tests/api/test_lab.py`, `tests/integration/test_go_agent.py`): lost answers to every request, outages, a killed agent, expiry, revocation, two copies of an agent; the integration tests count how often the program really ran.
 - **Background jobs** (`tests/api/test_jobs.py`): requests do not wait, equal requests share a job, late evidence is not missed, stops and crashes, deletion during the judgement, and signing in while a run is judged.
 
 ## Speed

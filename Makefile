@@ -1,4 +1,6 @@
-.PHONY: setup run dev lint test test-postgres test-agent test-ui e2e audit agent
+.PHONY: setup run dev lint test test-postgres test-agent test-ui e2e audit agent lab
+
+GITLEAKS = ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
 
 setup:            ## install everything, build the interface, create .env and the database
 	uv sync
@@ -28,7 +30,7 @@ test-postgres:
 	PTP_TEST_POSTGRES_URL=postgresql://postgres:test@127.0.0.1:5441/postgres uv run pytest tests/db tests/api; status=$$?; docker stop purple-team-platform-test-db; exit $$status
 
 test-agent:
-	cd integrations/agent && go vet ./... && go test ./... -cover
+	cd integrations/agent && go vet ./... && go test -race -cover ./...
 
 test-ui:
 	cd frontend && npm test
@@ -37,9 +39,15 @@ e2e:              ## needs 'npx playwright install chromium' once, or PTP_CHROMI
 	cd frontend && npm run build && npm run e2e
 
 audit:
-	uv run bandit -q -ll -r engine backend/app integrations scripts
+	uv run bandit -q -ll -r engine backend/app integrations scripts lab
 	uv run pip-audit --skip-editable
 	cd frontend && npm audit
+	cd integrations/agent && go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+	docker run --rm --network none -v "$(CURDIR):/repo:ro" $(GITLEAKS) git /repo --redact --no-banner
+
+lab:              ## the whole path with a real sensor and a real Wazuh; see docs/LAB.md
+	uv run python lab/run.py up
+	uv run python lab/run.py run
 
 agent:            ## build the lab agent for this machine
 	cd integrations/agent && CGO_ENABLED=0 go build -trimpath -o ptp-agent .

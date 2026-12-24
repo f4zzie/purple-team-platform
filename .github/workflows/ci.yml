@@ -1,74 +1,197 @@
+# Every job stands alone, so one failure does not hide another. Actions are pinned to commits and images to digests;
+# Dependabot proposes newer ones, and nothing is merged automatically.
 name: ci
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "17 5 * * 1" # new advisories appear without a change here
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # No test may reach a real account.
+  AWS_ACCESS_KEY_ID: testing
+  AWS_SECRET_ACCESS_KEY: testing
+  AWS_EC2_METADATA_DISABLED: "true"
+
 jobs:
-  python:
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:18
-        env: { POSTGRES_PASSWORD: test }
-        ports: ["127.0.0.1:5441:5432"]
-        options: --health-cmd pg_isready --health-interval 3s --health-retries 20
-    env:
-      AWS_ACCESS_KEY_ID: testing
-      AWS_SECRET_ACCESS_KEY: testing
-      AWS_EC2_METADATA_DISABLED: "true"
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v7
-      - uses: actions/setup-go@v6
-        with: { go-version-file: integrations/agent/go.mod, cache: false }
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - &uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv sync --frozen
       - run: uv run ruff check .
       - run: uv run ruff format --check .
+
+  types:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *uv
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 24, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: uv sync --frozen
       - run: uv run mypy
-      - run: uv run pytest --cov
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run typecheck
+        working-directory: frontend
+
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *uv
+      - run: uv sync --frozen
+      - run: uv run pytest tests --ignore=tests/integration --cov
+
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+        env: { POSTGRES_PASSWORD: test }
+        ports: ["127.0.0.1:5441:5432"]
+        options: --health-cmd pg_isready --health-interval 3s --health-retries 20
+    steps:
+      - *checkout
+      - *uv
+      - run: uv sync --frozen
       - run: uv run pytest tests/db tests/api
         env:
           PTP_TEST_POSTGRES_URL: postgresql://postgres:test@127.0.0.1:5441/postgres
-      - run: uv run bandit -q -ll -r engine backend/app integrations scripts
-      - run: uv run pip-audit --skip-editable
+
+  integration: # the compiled lab agent against the running server, outbound clients, the command line
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - *checkout
+      - *uv
+      - &go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version-file: integrations/agent/go.mod, cache: false }
+      - run: uv sync --frozen
+      - run: uv run pytest tests/integration -rs
 
   agent:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     defaults: { run: { working-directory: integrations/agent } }
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
-        with: { go-version-file: integrations/agent/go.mod, cache: false }
+      - *checkout
+      - *go
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
-      - run: go test ./...
-      - run: GOOS=windows go build -o /dev/null .
+      - run: go test -race -cover ./...
+      - run: GOOS=windows go vet ./... && GOOS=windows go build -o /dev/null .
 
   interface:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults: { run: { working-directory: frontend } }
     steps:
-      - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v7
-      - uses: actions/setup-node@v5
-        with: { node-version: 24, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - *checkout
+      - *node
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *uv
+      - *node
       - run: uv sync --frozen --no-dev
       - run: npm ci
-        working-directory: frontend
-      - run: npm audit
-        working-directory: frontend
-      - run: npm test
         working-directory: frontend
       - run: npx playwright install --with-deps chromium
         working-directory: frontend
       - run: npm run build && npm run e2e
         working-directory: frontend
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-traces
+          path: frontend/test-results
+          retention-days: 7
+
+  dependencies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *uv
+      - *node
+      - *go
+      - run: uv sync --frozen
+      - run: uv lock --check
+      - run: uv run bandit -q -ll -r engine backend/app integrations scripts lab
+      - run: uv run pip-audit --skip-editable
+      - run: npm ci && npm audit
+        if: always()
+        working-directory: frontend
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+        if: always()
+        working-directory: integrations/agent
+
+  secrets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - run: >-
+          docker run --rm --network none -v "$PWD:/repo:ro"
+          ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          git /repo --redact --no-banner
+
+  install: # the way INSTALLATION.md describes it, from a clean copy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *uv
+      - *node
+      - run: make setup
+      - run: uv run ptp create-admin admin --generate > /dev/null
+      - run: |
+          uv run ptp serve &
+          curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:8101/api/v1/health
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8101/api/v1/runs)" = 401
 
   image:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
-      - run: docker build -t purple-team-platform:ci .
+      - *checkout
+      - run: |
+          printf 'PTP_SECRET_KEY=%s\nPTP_POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
+          docker compose up -d --build --wait --wait-timeout 180
+      - run: scripts/check_containers.sh
+      - run: >-
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro
+          aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+          image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 purple-team-platform-app
+      - if: failure()
+        run: docker compose logs --no-color | tail -200
+      - if: always()
+        run: docker compose down -v
