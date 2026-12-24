@@ -25,7 +25,9 @@ export function useApi<T>(path: string | null, params?: Params): Loaded<T> {
     const abort = new AbortController();
     setState((old) => (old.key === key ? { ...old, loading: true } : { key, data: old.data, loading: true }));
     get<T>(target, query, abort.signal).then(
-      (data) => setState({ key, data, loading: false }),
+      (data) => {
+        if (!abort.signal.aborted) setState({ key, data, loading: false });
+      },
       (error: unknown) => {
         if (abort.signal.aborted) return;
         setState({ key, error: asApiError(error), loading: false });

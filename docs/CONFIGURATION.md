@@ -12,8 +12,8 @@ Settings come from environment variables or from `.env` in the working directory
 | `PTP_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`; JSON lines on standard error |
 | `PTP_SESSION_IDLE_MINUTES` | 60 | A session ends after this much inactivity |
 | `PTP_SESSION_ABSOLUTE_HOURS` | 12 | A session ends after this time in any case |
-| `PTP_LOGIN_MAX_FAILURES` | 5 | Failures before sign-in is refused with 429 |
-| `PTP_LOGIN_WINDOW_MINUTES` | 15 | Period in which failures count |
+| `PTP_LOGIN_MAX_FAILURES` | 5 | Attempts per name and address before the first wait. Other limits are multiples, see SECURITY.md |
+| `PTP_LOGIN_WINDOW_MINUTES` | 15 | Quiet period after which failures are forgotten, and the longest wait |
 | `PTP_MAX_UPLOAD_MB` | 20 | Largest telemetry upload |
 | `PTP_EVENT_LOAD_LIMIT` | 20000 | Most events judged for one run. More is an error, not a cut-off list |
 | `PTP_FRONTEND_DIR` | `frontend/dist` | Built interface |

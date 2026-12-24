@@ -99,6 +99,13 @@ def _create_admin(args: argparse.Namespace) -> int:
     return 0
 
 
+def _unlock(args: argparse.Namespace) -> int:
+    with _open(get_settings()).sessions.begin() as session:
+        count = auth.unlock(session, CLI, args.username)
+    print(f"Ended {count} login wait(s) for '{args.username}'")
+    return 0
+
+
 def _seed_demo(_: argparse.Namespace) -> int:
     settings = get_settings()
     db = _open(settings)
@@ -152,6 +159,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--role", choices=auth.ROLES, default="admin")
     p.add_argument("--generate", action="store_true", help="generate a password and print it once")
     p.set_defaults(run=_create_admin)
+    p = sub.add_parser("unlock", help="end every login wait of a user name")
+    p.add_argument("username")
+    p.set_defaults(run=_unlock)
     sub.add_parser("seed-demo", help="run the synthetic demo campaign").set_defaults(run=_seed_demo)
     p = sub.add_parser("import-atomics", help="import Atomic Red Team descriptions (never commands)")
     group = p.add_mutually_exclusive_group(required=True)

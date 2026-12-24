@@ -33,7 +33,9 @@ def get_signer(request: Request) -> Signer:
     return cast(Signer, request.app.state.signer)
 
 
-Db = Annotated[Session, Depends(get_db)]
+# Function scope: the transaction commits before the answer is sent. With the default scope FastAPI sends the
+# answer first, so a client could use a session that is not stored yet, or be told that a lost write succeeded.
+Db = Annotated[Session, Depends(get_db, scope="function")]
 Config = Annotated[Settings, Depends(get_config)]
 Sign = Annotated[Signer, Depends(get_signer)]
 
@@ -45,6 +47,10 @@ def client_ip(request: Request) -> str:
 def cookie_name(settings: Settings) -> str:
     # The __Host- prefix makes browsers insist on Secure, Path=/ and no Domain.
     return "__Host-ptp_session" if settings.secure_cookies else "ptp_session"
+
+
+def device_cookie_name(settings: Settings) -> str:
+    return "__Host-ptp_device" if settings.secure_cookies else "ptp_device"
 
 
 def current_session(request: Request, db: Db, settings: Config) -> UserSession:
