@@ -1,0 +1,18 @@
+id: lab-blind
+name: Not seen
+description: Lists processes. The audit rules of the lab host leave this program out.
+technique: T1057
+platform: linux
+expected_telemetry:
+  - id: start
+    description: Process creation of ps
+    category: process_creation
+    match:
+      program: {'Image|endswith': /ps}
+expected_detections:
+  - id: alert
+    description: An alert for the discovery command
+    techniques: [T1057]
+    severity: low
+    max_latency_seconds: 300
+lab_agent: {test_id: linux-ps, sha256: 63c64343307b0ca098152bb58bf059e28008b8995546b805d63063bcb6a1baec}

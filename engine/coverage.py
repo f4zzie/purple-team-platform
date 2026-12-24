@@ -8,22 +8,37 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from engine import attack
-from engine.verdicts import FOUND, GAP, MISSED, Verdict
+from engine.verdicts import FOUND, GAP, MISSED, NO_STATEMENT, Verdict
 
 STATES = {
     "no_rule": ("No rule", "No enabled rule carries this technique and nothing was tested."),
     "rule_only": ("Rule only", "Enabled rules exist, but no run has tested them."),
     "telemetry_gap": ("Telemetry gap", "The latest run could not be judged because telemetry was missing."),
     "validated_failing": ("Tested, missed", "At least one latest run was not detected."),
-    "validated_detected": ("Tested, detected", "Every latest run was detected."),
+    "possibly_detected": (
+        "Tested, unconfirmed",
+        "An alert may belong to a latest run, but only weak evidence links them. This is not coverage.",
+    ),
+    "validated_prevented": ("Tested, prevented", "A control blocked a latest run; the others were detected."),
+    "validated_detected": ("Tested, detected", "Every latest run has a confirmed detection."),
 }
 _COLORS = {
     "rule_only": "#9ec5f4",
     "telemetry_gap": "#b8b5ae",
     "validated_failing": "#d03b3b",
+    "possibly_detected": "#e8b93a",
+    "validated_prevented": "#2f6fb5",
     "validated_detected": "#0ca30c",
 }
-_SCORES = {"no_rule": 0, "rule_only": 25, "telemetry_gap": 10, "validated_failing": 50, "validated_detected": 100}
+_SCORES = {
+    "no_rule": 0,
+    "rule_only": 25,
+    "telemetry_gap": 10,
+    "validated_failing": 50,
+    "possibly_detected": 40,
+    "validated_prevented": 90,
+    "validated_detected": 100,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,11 +74,15 @@ class TechniqueCoverage:
 
 def state_of(rules_enabled: int, verdicts: Iterable[Verdict]) -> str:
     """The least favourable finding wins, because one detected variant does not excuse a missed one."""
-    judged = [v for v in verdicts if v is not Verdict.NOT_EXECUTED]
+    judged = [v for v in verdicts if v not in NO_STATEMENT]
     if any(v in MISSED for v in judged):
         return "validated_failing"
     if any(v in GAP for v in judged):
         return "telemetry_gap"
+    if Verdict.POSSIBLY_DETECTED in judged:
+        return "possibly_detected"
+    if Verdict.PREVENTED in judged:
+        return "validated_prevented"
     if any(v in FOUND for v in judged):
         return "validated_detected"
     return "rule_only" if rules_enabled else "no_rule"

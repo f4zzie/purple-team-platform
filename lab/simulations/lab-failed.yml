@@ -1,0 +1,18 @@
+id: lab-failed
+name: Failed, but not blocked
+description: Runs a program that ends with an error. No control is involved.
+technique: T1082
+platform: linux
+expected_telemetry:
+  - id: start
+    description: Process creation of false
+    category: process_creation
+    match:
+      program: {'Image|endswith': /false}
+expected_detections:
+  - id: alert
+    description: An alert for the discovery command
+    techniques: [T1082]
+    severity: low
+    max_latency_seconds: 300
+lab_agent: {test_id: lab-false, sha256: 538f0ef5fa8bd235c7f42c70e40abd8df5e2b1be1b97ebffc6039fbf5b4f07ed}

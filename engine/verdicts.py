@@ -4,7 +4,9 @@ The order of the questions is the design. Each answer is only meaningful when th
 
     executed? -> expected telemetry present? -> matching alert? -> rule that matches offline? -> relevant rule?
 
-A detection claim, good or bad, is made only when the expected telemetry is there.
+A detection claim, good or bad, is made only when the expected telemetry is there. A detection is confirmed only
+by an alert that names the run's own marker, event or process and that does not precede its cause. Everything
+weaker is POSSIBLY_DETECTED and never counts as covered.
 """
 
 from __future__ import annotations
@@ -16,8 +18,9 @@ from enum import StrEnum
 from typing import Any
 
 from engine import attack
-from engine.correlation import AlertFit, Correlation, RunWindow, correlate, fit_alert
+from engine.correlation import AlertFit, CausalIndex, Correlation, RunWindow, correlate, fit_alert
 from engine.events import SEVERITIES, Alert, Event, host_key
+from engine.prevention import Block, find_blocks
 from engine.sigma import SigmaRule, explain, failures, logsource_applies, matches, positive_hits, score
 from engine.sigma.evaluator import Explanation, detection_matches, explain_detection
 from engine.sigma.rule import parse_detection_map
@@ -27,40 +30,83 @@ DUPLICATE_WINDOW = timedelta(seconds=300)
 INCORRECT_GRACE = timedelta(seconds=60)
 
 
+class Execution(StrEnum):
+    """What happened to the test itself, before anybody asks about detection."""
+
+    EXECUTED = "EXECUTED"  # it ran and did its work
+    EXECUTION_FAILED = "EXECUTION_FAILED"  # it ran, but ended with an error or was stopped
+    PREVENTED = "PREVENTED"  # a security control recorded that it blocked it
+    NOT_EXECUTED = "NOT_EXECUTED"  # it never ran
+    UNKNOWN = "UNKNOWN"  # it may have run; its result was lost
+
+
 class Verdict(StrEnum):
+    PREVENTED = "PREVENTED"
     DETECTED = "DETECTED"
     DETECTED_LATE = "DETECTED_LATE"
+    POSSIBLY_DETECTED = "POSSIBLY_DETECTED"
     MISSED_NO_RULE = "MISSED_NO_RULE"
     MISSED_RULE_FAILED = "MISSED_RULE_FAILED"
     MISSED_ALERT_NOT_RAISED = "MISSED_ALERT_NOT_RAISED"
     TELEMETRY_PARTIAL = "TELEMETRY_PARTIAL"
     TELEMETRY_MISSING = "TELEMETRY_MISSING"
+    INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
+    EXECUTION_FAILED = "EXECUTION_FAILED"
+    NOT_EXECUTED = "NOT_EXECUTED"
+
+
+class Conclusion(StrEnum):
+    """The verdicts in the seven answers that matter to a reader; the verdict itself adds the reason."""
+
+    PREVENTED = "PREVENTED"
+    DETECTED = "DETECTED"
+    POSSIBLY_DETECTED = "POSSIBLY_DETECTED"
+    NOT_DETECTED = "NOT_DETECTED"
+    INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
+    EXECUTION_FAILED = "EXECUTION_FAILED"
     NOT_EXECUTED = "NOT_EXECUTED"
 
 
 MISSED = frozenset({Verdict.MISSED_NO_RULE, Verdict.MISSED_RULE_FAILED, Verdict.MISSED_ALERT_NOT_RAISED})
 GAP = frozenset({Verdict.TELEMETRY_MISSING, Verdict.TELEMETRY_PARTIAL})
-FOUND = frozenset({Verdict.DETECTED, Verdict.DETECTED_LATE})
+FOUND = frozenset({Verdict.DETECTED, Verdict.DETECTED_LATE})  # confirmed detections only
+# The test did not take place, so nothing is said about telemetry or detection.
+NO_STATEMENT = frozenset({Verdict.NOT_EXECUTED, Verdict.EXECUTION_FAILED, Verdict.INSUFFICIENT_EVIDENCE})
+
+CONCLUSIONS: dict[Verdict, Conclusion] = {
+    **dict.fromkeys(FOUND, Conclusion.DETECTED),
+    **dict.fromkeys(MISSED, Conclusion.NOT_DETECTED),
+    **dict.fromkeys(GAP, Conclusion.INSUFFICIENT_EVIDENCE),
+    **{v: Conclusion(v.value) for v in (*NO_STATEMENT, Verdict.PREVENTED, Verdict.POSSIBLY_DETECTED)},
+}
 
 # Worst first; a run's headline is its worst expectation.
 SEVERITY_ORDER = (
     Verdict.NOT_EXECUTED,
+    Verdict.INSUFFICIENT_EVIDENCE,
+    Verdict.EXECUTION_FAILED,
     Verdict.TELEMETRY_MISSING,
     Verdict.TELEMETRY_PARTIAL,
     Verdict.MISSED_NO_RULE,
     Verdict.MISSED_RULE_FAILED,
     Verdict.MISSED_ALERT_NOT_RAISED,
+    Verdict.POSSIBLY_DETECTED,
     Verdict.DETECTED_LATE,
     Verdict.DETECTED,
+    Verdict.PREVENTED,
 )
 
 
 @dataclass(slots=True)
 class RunFacts:
     window: RunWindow
-    executed: bool
+    execution: Execution
     status: str
     status_reason: str = ""
+    # The program was to be started for real. False for a dry run, a refusal and a job nobody fetched.
+    attempted: bool = True
+    # Whether the program's own end was observed. A person who performs a test by hand reports no exit code.
+    outcome_known: bool = True
     # Until when evidence could arrive; None means the observation is complete.
     observed_until: datetime | None = None
     # When the feed (category or service) last delivered anything from this host before the run.
@@ -164,6 +210,8 @@ class RunEvaluation:
     correlation: Correlation
     duplicates: list[dict[str, Any]]
     incorrect: list[dict[str, Any]]
+    execution: Execution = Execution.EXECUTED
+    blocks: list[Block] = field(default_factory=list)
 
     @property
     def headline(self) -> Verdict:
@@ -179,21 +227,34 @@ def evaluate(
     rules: Sequence[RuleEntry],
 ) -> RunEvaluation:
     """Evaluate every expected detection of a run. Pure: same input, same output."""
-    if not facts.executed:
-        verdicts = [_not_executed(d, facts) for d in definition.expected_detections]
-        return RunEvaluation(verdicts, Correlation(), [], [])
+    if facts.execution is Execution.UNKNOWN or (facts.execution is Execution.NOT_EXECUTED and not facts.attempted):
+        verdicts = [_not_judged(d, facts, []) for d in definition.expected_detections]
+        return RunEvaluation(verdicts, Correlation(), [], [], facts.execution)
     events = sorted(events, key=lambda e: (e.timestamp, e.id))
     alerts = sorted(alerts, key=lambda a: (a.timestamp, a.id))
     corr = correlate(facts.window, events)
+    blocks = find_blocks(facts.window, events, corr)
     checks = {t.id: check_telemetry(t, definition, facts, events, corr) for t in definition.expected_telemetry}
-    all_causal = _unique(e for c in checks.values() for e in c.causal)
-    duplicates = find_duplicates([a for a in alerts if _belongs(a, facts.window, corr, all_causal)])
-    verdicts = [
-        _evaluate_detection(d, definition, facts, events, alerts, rules, corr, checks, duplicates)
-        for d in definition.expected_detections
-    ]
+    all_causal = CausalIndex(_unique(e for c in checks.values() for e in c.causal), corr)
+    own = [a for a in alerts if _belongs(a, facts.window, corr, all_causal)]
+    duplicates = find_duplicates(own)
     incorrect = find_incorrect(definition, facts.window, alerts, corr, all_causal)
-    return RunEvaluation(verdicts, corr, duplicates, incorrect)
+    execution = facts.execution
+    # A program that is known to have finished its work was not prevented, whatever else was blocked beside it.
+    stopped = execution is not Execution.EXECUTED or not facts.outcome_known
+    if stopped and any(b.confirmed for b in blocks):
+        execution = Execution.PREVENTED
+        verdicts = [_prevented(d, blocks, own) for d in definition.expected_detections]
+    elif execution is Execution.NOT_EXECUTED:
+        verdicts = [_not_judged(d, facts, blocks) for d in definition.expected_detections]
+    else:
+        verdicts = [
+            _evaluate_detection(d, definition, facts, events, alerts, rules, corr, checks, duplicates)
+            for d in definition.expected_detections
+        ]
+        for verdict in verdicts:
+            _execution_notes(verdict, facts, blocks)
+    return RunEvaluation(verdicts, corr, duplicates, incorrect, execution, blocks)
 
 
 # --- telemetry ----------------------------------------------------------------------------------
@@ -224,12 +285,11 @@ def check_telemetry(
     working, but the expected event is not there) are different findings with different remedies.
     """
     selections, conditions = parse_detection_map(expectation.detection())
+    near = corr.in_window | corr.events.keys()  # once: as part of the loop it made the evaluation quadratic
+    host = host_key(facts.window.host)
     feed = [
-        e
-        for e in events
-        if e.id in corr.in_window | corr.events.keys() and _in_feed(expectation, definition.platform, e)
+        e for e in events if e.id in near and _in_feed(expectation, definition.platform, e) and host_key(e.host) == host
     ]
-    feed = [e for e in feed if host_key(e.host) == host_key(facts.window.host)]
     hits, unrelated, usable = [], 0, []
     for event in feed:
         if event.id in corr.foreign:
@@ -281,7 +341,7 @@ def check_telemetry(
 # --- alerts -------------------------------------------------------------------------------------
 
 
-def _belongs(alert: Alert, window: RunWindow, corr: Correlation, causal: Sequence[Event]) -> bool:
+def _belongs(alert: Alert, window: RunWindow, corr: Correlation, causal: CausalIndex) -> bool:
     fit = fit_alert(alert, window, corr, causal)
     if fit.fits is None:
         return window.contains(alert.timestamp)
@@ -318,7 +378,7 @@ def find_incorrect(
     window: RunWindow,
     alerts: Sequence[Alert],
     corr: Correlation,
-    causal: Sequence[Event],
+    causal: CausalIndex,
 ) -> list[dict[str, Any]]:
     """Alerts on the host during the run whose technique or entity does not fit the run."""
     expected = {definition.technique, *definition.related_techniques}
@@ -367,6 +427,11 @@ class _Match:
     relation: str
     latency: float
 
+    @property
+    def confirms(self) -> bool:
+        """An effect cannot precede its cause, so a negative latency leaves the link in doubt."""
+        return self.fit.confirms and self.latency >= 0
+
 
 def _matching_alerts(
     detection: DetectionExpectation,
@@ -377,6 +442,7 @@ def _matching_alerts(
 ) -> tuple[list[_Match], list[Alert]]:
     """Alerts that satisfy the expectation, and relevant alerts that could not be tied to the run."""
     first = min(window.corrected(e.timestamp) for e in causal)
+    index = CausalIndex(causal, corr)
     found, loose = [], []
     for alert in alerts:
         relation = "expected" if _names_rule(alert, detection.rules) else None
@@ -384,7 +450,7 @@ def _matching_alerts(
             relation = attack.best_relation(detection.techniques, alert.techniques)
             if relation == "none":
                 continue
-        fit = fit_alert(alert, window, corr, causal)
+        fit = fit_alert(alert, window, corr, index)
         latency = (alert.timestamp - first).total_seconds()
         if fit.fits is None:
             # Only host and time link this alert to the run, so time must be close.
@@ -479,21 +545,100 @@ def _closest(rule: SigmaRule, events: Sequence[Event]) -> tuple[Explanation, Eve
 # --- the decision -------------------------------------------------------------------------------
 
 
-def _not_executed(detection: DetectionExpectation, facts: RunFacts) -> ExpectationVerdict:
-    reason = facts.status_reason or f"Run status is '{facts.status}'."
+def _bare(
+    detection: DetectionExpectation, verdict: Verdict, reason: str, summary: str, chain: list[dict[str, str]]
+) -> ExpectationVerdict:
     return ExpectationVerdict(
         detection.id,
         detection.description,
-        Verdict.NOT_EXECUTED,
-        "NOT_EXECUTED",
-        f"The simulation did not run, so nothing was evaluated. {reason}",
-        _chain("broken"),
+        verdict,
+        reason,
+        summary,
+        chain,
         [],
         [],
         [],
         [],
         max_latency_seconds=detection.max_latency_seconds,
     )
+
+
+def _not_judged(detection: DetectionExpectation, facts: RunFacts, blocks: Sequence[Block]) -> ExpectationVerdict:
+    reason = facts.status_reason or f"Run status is '{facts.status}'."
+    if facts.execution is Execution.UNKNOWN:
+        text = f"It is not known whether the simulation ran, so nothing was evaluated. {reason}"
+        return _bare(detection, Verdict.INSUFFICIENT_EVIDENCE, "RESULT_MISSING", text, _chain("unknown"))
+    code = "START_FAILED" if facts.attempted else "NOT_EXECUTED"
+    text = f"The simulation did not run, so nothing was evaluated. {reason}"
+    result = _bare(detection, Verdict.NOT_EXECUTED, code, text, _chain("broken"))
+    _mention_blocks(result, blocks)
+    return result
+
+
+def _prevented(detection: DetectionExpectation, blocks: Sequence[Block], own: Sequence[Alert]) -> ExpectationVerdict:
+    best = next(b for b in blocks if b.confirmed)
+    result = _bare(
+        detection,
+        Verdict.PREVENTED,
+        "CONTROL_BLOCKED",
+        f"{best.control} blocked the test: {best.detail}. The record belongs to this run ({_words(best.method)}).",
+        _chain("prevented"),
+    )
+    result.event_ids = [b.event_id for b in blocks if b.confirmed]
+    result.alert_ids = [
+        a.id
+        for a in own
+        if _names_rule(a, detection.rules) or attack.best_relation(detection.techniques, a.techniques) != "none"
+    ]
+    if result.alert_ids:
+        result.notes.append(f"{len(result.alert_ids)} fitting alert(s) were raised as well.")
+    else:
+        result.notes.append(
+            "No fitting alert was raised: the control stopped the test, but nobody was told by the SIEM."
+        )
+    result.notes.append("Detection was not judged, because the behaviour did not fully take place.")
+    return result
+
+
+def _mention_blocks(result: ExpectationVerdict, blocks: Sequence[Block]) -> None:
+    for block in blocks[:3]:
+        why = (
+            "it is linked to the run by host and time only"
+            if block.stops_program
+            else "it concerns one access, not the start of the program"
+        )
+        if block.confirmed:
+            why = "the program finished without an error"
+        result.notes.append(f"{block.control} recorded a block ({block.detail}), but {why}, so this is no prevention.")
+    if blocks:
+        result.flags.append("BLOCK_RECORDED")
+
+
+def _execution_notes(result: ExpectationVerdict, facts: RunFacts, blocks: Sequence[Block]) -> None:
+    """A test that ran but failed is judged by what it left behind; without traces, the failure is the finding."""
+    if facts.execution is Execution.EXECUTION_FAILED:
+        result.flags.append("EXECUTION_FAILED")
+        reason = facts.status_reason or "The test ended with an error."
+        if result.verdict in GAP:
+            result.verdict, result.reason = Verdict.EXECUTION_FAILED, "ENDED_WITH_ERROR"
+            result.notes.insert(0, result.summary)
+            result.summary = (
+                f"The simulation started but failed, and its expected traces are incomplete. {reason} "
+                "This says nothing about collection or detection."
+            )
+            result.chain = _chain("failed")
+        else:
+            result.notes.insert(0, f"{reason} The expected behaviour was still recorded, so it was judged.")
+            result.chain[0]["state"] = "failed"
+        if not any(b.confirmed for b in blocks):
+            result.notes.append(
+                "No security control recorded that it stopped this run; an error code alone is no proof."
+            )
+    _mention_blocks(result, blocks)
+
+
+def _words(code: str) -> str:
+    return "linked by " + code.replace("_", " ")
 
 
 def _chain(execution: str = "ok", telemetry: str = "skipped", rule: str = "skipped", alert: str = "skipped",
@@ -542,7 +687,8 @@ def _evaluate_detection(
     attributed = _unique([*causal, *(e for e in events if corr.strong(e.id))])
     result.rules = analyse_rules(detection, rules, attributed)
     if found:
-        return _detected(result, detection, found, duplicates)
+        _detected(result, detection, found, duplicates)
+        return _provisional(result, horizon) if early and result.verdict is Verdict.POSSIBLY_DETECTED else result
     if loose:
         result.notes.append(
             f"{len(loose)} alert(s) with a fitting rule or technique exist outside the time limit, but name no "
@@ -581,6 +727,7 @@ def _telemetry_gap(
     needed: Sequence[TelemetryCheck],
 ) -> ExpectationVerdict:
     failed = [c for c in needed if c.status != "satisfied"]
+    index = CausalIndex(causal, corr)
     host = facts.window.host
     result.chain = _chain(telemetry="broken")
     if all(c.status == "feed_silent" for c in needed):
@@ -621,7 +768,7 @@ def _telemetry_gap(
         a
         for a in alerts
         if (_names_rule(a, detection.rules) or attack.best_relation(detection.techniques, a.techniques) != "none")
-        and _belongs(a, facts.window, corr, causal)
+        and _belongs(a, facts.window, corr, index)
     ]
     if related:
         result.alert_ids = [a.id for a in related]
@@ -644,23 +791,31 @@ def _describe_gap(check: TelemetryCheck) -> str:
     return text + "; the source may filter it."
 
 
+_WEAK_LINK = {
+    "host_window": "The alert names no process, user or event; it is linked by host and time only.",
+    "image": "The alert names the same program as the run, but no process, so another start of it may be meant.",
+    "event": "The alert names an event that itself is linked to the run by host and time only.",
+    "process": "The alert names a process that itself is linked to the run by host and time only.",
+}
+
+
 def _detected(
     result: ExpectationVerdict,
     detection: DetectionExpectation,
     found: list[_Match],
     duplicates: Sequence[dict[str, Any]],
 ) -> ExpectationVerdict:
-    # The earliest alert that does not precede its cause decides; a negative one only if there is no other.
-    best = min(found, key=lambda m: (m.latency < 0, m.latency if m.latency >= 0 else -m.latency, m.alert.id))
+    # The earliest alert that confirms decides; a weak one or one that precedes its cause only if there is no other.
+    best = min(found, key=lambda m: (not m.confirms, m.latency < 0, abs(m.latency), -m.fit.confidence, m.alert.id))
     result.alert_ids = [best.alert.id, *(m.alert.id for m in found if m is not best)]
     result.latency_seconds = round(best.latency, 3)
     result.quality = alert_quality(best, detection, duplicates)
     matched_ids = {m.alert.id for m in found}
     if any(matched_ids & {g["first_alert_id"], *g["duplicate_ids"]} for g in duplicates):
         result.flags.append("DUPLICATES")
-    if best.fit.fits is None:
+    if not best.fit.confirms:
         result.flags.append("WEAK_CORRELATION")
-        result.notes.append("The alert names no process, user or event; it is linked by host and time only.")
+        result.notes.append(_WEAK_LINK.get(best.fit.method, _WEAK_LINK["host_window"]))
     if best.relation == "parent":
         result.flags.append("PARENT_TECHNIQUE")
         result.notes.append("The alert is tagged with the parent technique only.")
@@ -671,15 +826,28 @@ def _detected(
             "latency is not reliable."
         )
     name = f"'{best.alert.rule_name}'"
-    if best.latency > detection.max_latency_seconds:
+    if not best.confirms:
+        early = best.latency < 0
+        result.verdict = Verdict.POSSIBLY_DETECTED
+        result.reason = "ALERT_BEFORE_CAUSE" if early else "WEAK_CORRELATION"
+        when = f"{-best.latency:.1f} s before" if early else f"{best.latency:.1f} s after"
+        result.summary = (
+            f"{name} fired {when} the first causal event and fits the technique, but nothing proves that this run "
+            "caused it. It does not count as a detection."
+        )
+        result.notes.append(
+            "To confirm it, repeat the run with its marker in the command line, or let the SIEM pass on process and "
+            "event fields."
+        )
+        result.chain = _chain(telemetry="ok", rule="unknown", alert="unknown", latency="unknown")
+    elif best.latency > detection.max_latency_seconds:
         result.verdict, result.reason = Verdict.DETECTED_LATE, "OVER_BUDGET"
         result.summary = f"{name} fired after {best.latency:.1f} s; the limit is {detection.max_latency_seconds} s."
         result.chain = _chain(telemetry="ok", rule="ok", alert="ok", latency="broken")
     else:
         result.verdict, result.reason = Verdict.DETECTED, "ALERT_MATCHED"
         result.summary = f"{name} fired {best.latency:.1f} s after the first causal event."
-        latency = "unknown" if best.latency < 0 else "ok"
-        result.chain = _chain(telemetry="ok", rule="ok", alert="ok", latency=latency)
+        result.chain = _chain(telemetry="ok", rule="ok", alert="ok", latency="ok")
     result.flags = list(dict.fromkeys(result.flags))
     return result
 

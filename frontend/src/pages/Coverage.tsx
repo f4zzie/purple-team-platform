@@ -8,7 +8,7 @@ import { Button, Dialog, Empty, ErrorBox, Input, Load, PageHead, Panel, Search, 
 import { COVERAGE, COVERAGE_ORDER, CoverageTag, Verdict } from "../verdict";
 import { OriginSwitch } from "./shared";
 
-const RANK = ["validated_failing", "telemetry_gap", "validated_detected", "rule_only", "no_rule"] as const;
+const RANK = ["validated_failing", "telemetry_gap", "possibly_detected", "validated_prevented", "validated_detected", "rule_only", "no_rule"] as const;
 
 /** A technique shows its own state or the most urgent state below it. */
 function stateOf(cell: Cell & { children?: Cell[] }) {

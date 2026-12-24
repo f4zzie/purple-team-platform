@@ -8,7 +8,18 @@ import pytest
 
 from engine.events import Alert, Event
 from engine.simulations.model import SimulationDefinition
-from engine.verdicts import ExpectationVerdict, RuleEntry, RunEvaluation, RunFacts, Verdict, evaluate
+from engine.verdicts import (
+    CONCLUSIONS,
+    SEVERITY_ORDER,
+    Conclusion,
+    Execution,
+    ExpectationVerdict,
+    RuleEntry,
+    RunEvaluation,
+    RunFacts,
+    Verdict,
+    evaluate,
+)
 from tests.support.factories import (
     MARKER,
     OTHER_MARKER,
@@ -53,12 +64,117 @@ def broken_link(verdict: ExpectationVerdict) -> str | None:
 
 
 def test_not_executed_wins_over_everything_else() -> None:
-    given = facts(executed=False, status="failed", status_reason="Agent refused: out of scope.")
+    given = facts(
+        execution=Execution.NOT_EXECUTED, attempted=False, status="refused", status_reason="Refused: out of scope."
+    )
     verdict = only(run(healthy_events(), [alert("a", 3, event_ids=("ps",))], [entry(rule(MATCHING))], given=given))
     assert verdict.verdict is Verdict.NOT_EXECUTED
     assert "out of scope" in verdict.summary
     assert broken_link(verdict) == "execution"
     assert verdict.event_ids == []
+
+
+def test_a_lost_result_is_neither_executed_nor_not_executed() -> None:
+    given = facts(execution=Execution.UNKNOWN, status="expired", status_reason="The agent sent no result.")
+    result = run(healthy_events(), given=given)
+    verdict = only(result)
+    assert (verdict.verdict, verdict.reason) == (Verdict.INSUFFICIENT_EVIDENCE, "RESULT_MISSING")
+    assert "not known whether" in verdict.summary
+    assert result.execution is Execution.UNKNOWN
+
+
+# --- failed and prevented runs ------------------------------------------------------------------
+
+FAILED: dict[str, Any] = {
+    "execution": Execution.EXECUTION_FAILED,
+    "status": "failed",
+    "status_reason": "The test failed: the program ended with exit status 1",
+}
+
+
+def applocker(event_id: str = "block", code: int = 8004, **kw: Any) -> Event:
+    fields = {"EventID": code, "FullFilePath": "C:\\Windows\\powershell.exe"}
+    return event(fields, id=event_id, timestamp=at(3), categories=(), service="applocker", **kw)
+
+
+def test_an_error_code_alone_is_never_prevention() -> None:
+    result = run([healthy_events()[0], process("n", 4, "chrome.exe", "chrome")], given=facts(**FAILED))
+    verdict = only(result)
+    assert (verdict.verdict, verdict.reason) == (Verdict.EXECUTION_FAILED, "ENDED_WITH_ERROR")
+    assert "started but failed" in verdict.summary
+    assert "exit status 1" in verdict.summary
+    assert any("an error code alone is no proof" in n for n in verdict.notes)
+    assert verdict.chain[0] == {"link": "execution", "state": "failed"}
+    assert result.execution is Execution.EXECUTION_FAILED
+
+
+def test_a_failed_program_is_judged_by_the_traces_it_left() -> None:
+    missed = only(run(healthy_events(), rules=[entry(rule(MATCHING))], given=facts(**FAILED)))
+    assert missed.verdict is Verdict.MISSED_ALERT_NOT_RAISED
+    assert "EXECUTION_FAILED" in missed.flags
+    detected = only(run(healthy_events(), [alert("a", 5, event_ids=("ps",))], given=facts(**FAILED)))
+    assert detected.verdict is Verdict.DETECTED
+    assert "EXECUTION_FAILED" in detected.flags
+
+
+@pytest.mark.parametrize("execution", [Execution.EXECUTION_FAILED, Execution.NOT_EXECUTED])
+def test_prevention_needs_a_control_that_names_the_run(execution: Execution) -> None:
+    given = facts(execution=execution, status="failed", status_reason="Access is denied")
+    block = applocker(ecs={"process.entity_id": "{runner}"})
+    result = run([healthy_events()[0], block], given=given)
+    verdict = only(result)
+    assert (verdict.verdict, verdict.reason) == (Verdict.PREVENTED, "CONTROL_BLOCKED")
+    assert result.execution is Execution.PREVENTED
+    assert "AppLocker blocked the test" in verdict.summary
+    assert verdict.event_ids == ["block"]
+    assert any("nobody was told by the SIEM" in n for n in verdict.notes)
+    told = only(run([healthy_events()[0], block], [alert("a", 4, process_guid="{runner}")], given=given))
+    assert (told.verdict, told.alert_ids) == (Verdict.PREVENTED, ["a"])
+
+
+def test_a_block_linked_only_by_host_and_time_is_shown_but_proves_nothing() -> None:
+    verdict = only(run([healthy_events()[0], applocker()], given=facts(**FAILED)))
+    assert verdict.verdict is Verdict.EXECUTION_FAILED
+    assert "BLOCK_RECORDED" in verdict.flags
+    assert any("host and time only" in n for n in verdict.notes)
+
+
+def test_a_program_that_could_not_start_is_not_executed() -> None:
+    given = facts(execution=Execution.NOT_EXECUTED, status="failed", status_reason="no such file or directory")
+    verdict = only(run(healthy_events(), given=given))
+    assert (verdict.verdict, verdict.reason) == (Verdict.NOT_EXECUTED, "START_FAILED")
+
+
+def test_audit_mode_and_foreign_blocks_do_not_count() -> None:
+    linked = {"process.entity_id": "{runner}"}
+    audit_only = applocker(code=8003, ecs=linked)
+    foreign = applocker("other", ecs=linked)
+    foreign.fields["CommandLine"] = OTHER_MARKER
+    for record in (audit_only, foreign):
+        verdict = only(run([healthy_events()[0], record], given=facts(**FAILED)))
+        assert verdict.verdict is Verdict.EXECUTION_FAILED
+        assert "BLOCK_RECORDED" not in verdict.flags
+
+
+def test_a_program_that_finished_was_not_prevented_but_the_block_is_mentioned() -> None:
+    block = applocker(ecs={"process.entity_id": "{runner}"})
+    known = only(run([*healthy_events(), block], [alert("a", 5, event_ids=("ps",))]))
+    assert known.verdict is Verdict.DETECTED
+    assert "BLOCK_RECORDED" in known.flags
+    # A person reports no exit code, so nothing contradicts the control.
+    by_hand = only(run([*healthy_events(), block], given=facts(outcome_known=False)))
+    assert by_hand.verdict is Verdict.PREVENTED
+
+
+def test_the_refused_child_of_the_agent_belongs_to_the_run() -> None:
+    """A program that was not allowed to start has no process id to report; its parent is the agent."""
+    denied = event(
+        {"type": "FANOTIFY", "resp": "2"}, id="fan", timestamp=at(3), categories=(), service="auditd", product="linux",
+        ecs={"process.pid": 901, "process.parent.pid": 900},
+    )  # fmt: skip
+    given = {"execution": Execution.NOT_EXECUTED, "status": "failed", "status_reason": "operation not permitted"}
+    assert only(run([denied], given=facts(launcher_pid=900, **given))).verdict is Verdict.PREVENTED
+    assert only(run([denied], given=facts(launcher_pid=77, **given))).verdict is Verdict.NOT_EXECUTED
 
 
 # --- telemetry ----------------------------------------------------------------------------------
@@ -248,13 +364,52 @@ def test_expected_rule_ids_match_without_technique_tags() -> None:
     assert only(run(healthy_events(), [other], sim=sim)).verdict is Verdict.MISSED_NO_RULE
 
 
-def test_an_alert_without_entity_counts_only_close_in_time() -> None:
+def test_an_alert_without_entity_is_only_a_possible_detection_and_only_close_in_time() -> None:
     near = only(run(healthy_events(), [alert("a", 40)]))
-    assert near.verdict is Verdict.DETECTED
+    assert (near.verdict, near.reason) == (Verdict.POSSIBLY_DETECTED, "WEAK_CORRELATION")
     assert "WEAK_CORRELATION" in near.flags
+    assert "does not count as a detection" in near.summary
+    assert near.alert_ids == ["a"], "the weak link stays visible"
+    assert broken_link(near) is None
+    assert {"link": "alert", "state": "unknown"} in near.chain
     far = only(run(healthy_events(), [alert("a", 500)]))
     assert far.verdict is Verdict.MISSED_NO_RULE
     assert any("were not credited" in n for n in far.notes)
+
+
+def test_unrelated_activity_of_the_same_technique_never_confirms() -> None:
+    """The three false detections of the audit of 2026-12-23."""
+    same_minute = only(run(healthy_events(), [alert("a", 20)]))
+    before = only(run(healthy_events(), [alert("a", 0.1)]))
+    # The run left nothing; an administrator did something alike, and the alert names that event or process.
+    admin = process("admin", 5, "powershell.exe", "powershell -enc ZZZ", parent="{explorer}")
+    by_event = only(run([admin], [alert("a", 6, event_ids=("admin",))]))
+    by_process = only(run([admin], [alert("a", 6, process_guid="{admin}")]))
+    for verdict in (same_minute, before, by_event, by_process):
+        assert verdict.verdict is Verdict.POSSIBLY_DETECTED
+        assert "WEAK_CORRELATION" in verdict.flags
+        assert verdict.latency_seconds is not None
+    assert "NEGATIVE_LATENCY" in before.flags
+
+
+def test_the_same_program_name_is_a_weak_link() -> None:
+    verdict = only(run(healthy_events(), [alert("a", 6, image="C:\\Windows\\powershell.exe")]))
+    assert verdict.verdict is Verdict.POSSIBLY_DETECTED
+    assert any("same program" in n for n in verdict.notes)
+
+
+def test_a_confirming_alert_wins_over_an_earlier_weak_one() -> None:
+    weak, sure = alert("weak", 3), alert("sure", 9, event_ids=("ps",))
+    verdict = only(run(healthy_events(), [weak, sure]))
+    assert (verdict.verdict, verdict.alert_ids) == (Verdict.DETECTED, ["sure", "weak"])
+    assert "WEAK_CORRELATION" not in verdict.flags
+    late = only(run(healthy_events(), [weak, alert("sure", 900, event_ids=("ps",))]))
+    assert late.verdict is Verdict.DETECTED_LATE
+
+
+def test_a_possible_detection_is_provisional_until_the_deadline() -> None:
+    verdict = only(run(healthy_events(), [alert("a", 5)], given=facts(observed_until=at(40))))
+    assert "PROVISIONAL" in verdict.flags
 
 
 # --- clocks -------------------------------------------------------------------------------------
@@ -262,7 +417,7 @@ def test_an_alert_without_entity_counts_only_close_in_time() -> None:
 
 def test_negative_latency_is_reported_not_clamped() -> None:
     verdict = only(run(healthy_events(), [alert("a", -3, event_ids=("ps",))]))
-    assert verdict.verdict is Verdict.DETECTED
+    assert (verdict.verdict, verdict.reason) == (Verdict.POSSIBLY_DETECTED, "ALERT_BEFORE_CAUSE")
     assert verdict.latency_seconds == -5.0
     assert "NEGATIVE_LATENCY" in verdict.flags
     assert {"link": "latency", "state": "unknown"} in verdict.chain
@@ -404,6 +559,11 @@ def test_duplicates_lower_quality() -> None:
     verdict = only(run(healthy_events(), [alert(f"a{i}", 5 + i, **same) for i in range(3)]))
     assert verdict.quality is not None
     assert verdict.quality["components"]["duplicate_noise"]["points"] == 5
+
+
+def test_every_verdict_has_a_rank_and_a_conclusion() -> None:
+    assert set(SEVERITY_ORDER) == set(CONCLUSIONS) == set(Verdict)
+    assert set(CONCLUSIONS.values()) == set(Conclusion)
 
 
 # --- whole runs ---------------------------------------------------------------------------------

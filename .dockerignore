@@ -18,3 +18,5 @@
 frontend/test-results
 frontend/e2e
 integrations/agent/ptp-agent*
+!lab
+lab/state

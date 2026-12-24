@@ -1,13 +1,13 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, get, post, setCsrf, setSignedOutHandler, url } from "./api";
+import { ApiError, finished, get, post, setCsrf, setSignedOutHandler, url } from "./api";
 import { Funnel } from "./charts";
 import { percent, plural, seconds, time, words } from "./format";
 import { useAction, useApi } from "./hooks";
 import { newId } from "./pages/Rules";
 import { describeFaults, ExplanationTree, NO_FAULTS } from "./pages/shared";
-import type { Metrics, VerdictName } from "./types";
+import type { Job, Metrics, VerdictName } from "./types";
 import { Button, Diff, ErrorBox, Load } from "./ui";
 import { Chain, chainOf, VERDICT_ORDER, VERDICTS } from "./verdict";
 
@@ -115,6 +115,7 @@ describe("verdicts", () => {
     expect(broken("MISSED_ALERT_NOT_RAISED")).toBe("alert");
     expect(broken("DETECTED_LATE")).toBe("latency");
     expect(broken("DETECTED")).toBeUndefined();
+    for (const v of ["POSSIBLY_DETECTED", "PREVENTED", "EXECUTION_FAILED", "INSUFFICIENT_EVIDENCE"] as const) expect(broken(v)).toBeUndefined();
     expect(chainOf("TELEMETRY_MISSING").slice(2).every((l) => l.state === "skipped")).toBe(true);
   });
   it("says the state in words", () => {
@@ -123,19 +124,37 @@ describe("verdicts", () => {
     expect(screen.getByText("no match")).toBeTruthy();
     expect(screen.getAllByText("not judged")).toHaveLength(2);
   });
+  it("does not call an unproven or prevented chain complete", () => {
+    const label = (v: VerdictName) => {
+      const { unmount } = render(<Chain links={chainOf(v)} />);
+      const text = screen.getByRole("list").getAttribute("aria-label");
+      unmount();
+      return text;
+    };
+    expect(label("DETECTED")).toBe("Chain is complete");
+    expect(label("POSSIBLY_DETECTED")).toBe("Chain is not confirmed");
+    expect(label("PREVENTED")).toBe("Chain ends: execution prevented");
+    expect(label("EXECUTION_FAILED")).toBe("Chain ends: execution ran, but failed");
+    expect(label("INSUFFICIENT_EVIDENCE")).toBe("Chain ends: execution unclear");
+  });
+  it("shows a possible detection in a tone of its own, never as good", () => {
+    expect(VERDICTS.POSSIBLY_DETECTED.tone).toBe("warn");
+    expect(VERDICTS.POSSIBLY_DETECTED.meaning).toContain("not counted as detected");
+  });
   it("has a distinct label and meaning for each verdict", () => {
-    expect(new Set(VERDICT_ORDER.map((v) => VERDICTS[v].label)).size).toBe(8);
-    expect(new Set(VERDICT_ORDER.map((v) => VERDICTS[v].meaning)).size).toBe(8);
+    expect(new Set(VERDICT_ORDER.map((v) => VERDICTS[v].label)).size).toBe(12);
+    expect(new Set(VERDICT_ORDER.map((v) => VERDICTS[v].meaning)).size).toBe(12);
   });
   it("adds the funnel up: every expectation is lost once or detected in time", () => {
     const verdicts: Metrics["verdicts"] = {
       DETECTED: 4, DETECTED_LATE: 1, MISSED_NO_RULE: 2, MISSED_RULE_FAILED: 1, MISSED_ALERT_NOT_RAISED: 1,
       TELEMETRY_PARTIAL: 1, TELEMETRY_MISSING: 2, NOT_EXECUTED: 1,
+      POSSIBLY_DETECTED: 2, PREVENTED: 1, EXECUTION_FAILED: 1, INSUFFICIENT_EVIDENCE: 1,
     };
-    const metrics = { expectations: 13, verdicts } as Metrics;
+    const metrics = { expectations: 18, verdicts } as Metrics;
     render(<MemoryRouter><Funnel metrics={metrics} link={(v) => `/v/${v}`} /></MemoryRouter>);
     const values = screen.getAllByRole("listitem").map((li) => li.querySelector(".funnel-value b")?.textContent);
-    expect(values).toEqual(["12", "9", "6", "5", "4"]);
+    expect(values).toEqual(["14", "11", "8", "7", "5", "4"]);
     expect(screen.getByRole("link", { name: "Missed: no rule" }).getAttribute("href")).toBe("/v/MISSED_NO_RULE");
   });
 });
@@ -173,4 +192,26 @@ describe("evidence", () => {
 it("makes valid version 4 ids without crypto.randomUUID", () => {
   expect(newId()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   expect(newId()).not.toBe(newId());
+});
+
+describe("background jobs", () => {
+  const job = (state: Job["state"], error = ""): Job => ({ id: "j", kind: "evaluate", label: "", state, done: 0, total: 1, error, result: null });
+  const answers = (...states: Job[]) => vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(states.shift()))));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("asks until the job is over", async () => {
+    answers(job("queued"), job("running"), job("done"));
+    expect((await finished(job("queued")))?.state).toBe("done");
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+  it("asks nothing when there is no job or it is over already", async () => {
+    answers();
+    expect(await finished(null)).toBeNull();
+    expect((await finished(job("done")))?.state).toBe("done");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("turns a failed job into an error with the server's reason", async () => {
+    answers(job("failed", "The run was deleted while it was judged"));
+    await expect(finished(job("queued"))).rejects.toThrow("The run was deleted while it was judged");
+  });
 });

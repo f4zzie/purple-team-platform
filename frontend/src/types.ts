@@ -1,8 +1,12 @@
 export type Role = "viewer" | "analyst" | "admin";
 export type Origin = "synthetic" | "lab";
 export type VerdictName =
-  | "DETECTED" | "DETECTED_LATE" | "MISSED_NO_RULE" | "MISSED_RULE_FAILED" | "MISSED_ALERT_NOT_RAISED"
-  | "TELEMETRY_PARTIAL" | "TELEMETRY_MISSING" | "NOT_EXECUTED";
+  | "PREVENTED" | "DETECTED" | "DETECTED_LATE" | "POSSIBLY_DETECTED"
+  | "MISSED_NO_RULE" | "MISSED_RULE_FAILED" | "MISSED_ALERT_NOT_RAISED"
+  | "TELEMETRY_PARTIAL" | "TELEMETRY_MISSING" | "INSUFFICIENT_EVIDENCE" | "EXECUTION_FAILED" | "NOT_EXECUTED";
+export type Execution = "EXECUTED" | "EXECUTION_FAILED" | "PREVENTED" | "NOT_EXECUTED" | "UNKNOWN";
+export type Conclusion =
+  | "PREVENTED" | "DETECTED" | "POSSIBLY_DETECTED" | "NOT_DETECTED" | "INSUFFICIENT_EVIDENCE" | "EXECUTION_FAILED" | "NOT_EXECUTED";
 
 export interface User { id: string; username: string; role: Role }
 export interface Me { user: User; csrf_token: string }
@@ -10,7 +14,8 @@ export interface Page<T> { items: T[]; total: number }
 export interface Meta { version: string; attack_version: string; runs: Record<Origin, number> }
 
 export interface Metrics {
-  expectations: number; executed: number; judged: number; detected: number;
+  expectations: number; executed: number; observed: number; judged: number; detected: number;
+  possibly_detected: number; prevented: number;
   detection_rate: number | null; telemetry_rate: number | null;
   median_latency_seconds: number | null; mean_quality: number | null;
   verdicts: Record<VerdictName, number>;
@@ -21,10 +26,19 @@ export interface RunRow {
   data_origin: Origin; status: string; status_reason: string; host: string; marker: string;
   options: Record<string, unknown>; started_at: string | null; ended_at: string | null;
   clock_skew_seconds: number | null; agent_pid: number | null; authorization_id: string | null;
-  verdict: VerdictName | null; evaluated_at: string | null; created_at: string; created_by: string;
+  execution: Execution | null; verdict: VerdictName | null; evaluated_at: string | null; created_at: string; created_by: string;
+}
+/** Work the server does after it has answered: judging runs, fetching from Wazuh, running campaigns. */
+export interface Job {
+  id: string; kind: string; label: string; state: "queued" | "running" | "done" | "failed"; done: number; total: number;
+  error: string; result: JobResult | null;
+}
+export interface JobResult {
+  events?: number; alerts?: number;
+  evaluated?: { run_id: string; before: VerdictName | null; after: VerdictName | null; error: string | null }[];
 }
 
-export interface ChainLink { link: string; state: "ok" | "broken" | "skipped" | "unknown" }
+export interface ChainLink { link: string; state: "ok" | "broken" | "skipped" | "unknown" | "failed" | "prevented" }
 export interface Failure {
   selection: string; item: string; field: string | null; reason: string; expected: string[];
   expected_total: number; actual: unknown; event_id?: string;
@@ -47,7 +61,7 @@ export interface Quality { score: number; components: Record<string, { points: n
 
 export interface VerdictRow {
   id: string; run_id: string; simulation_id: string; technique: string; expectation_id: string; description: string;
-  verdict: VerdictName; reason: string; summary: string; latency_seconds: number | null; max_latency_seconds: number;
+  verdict: VerdictName; conclusion: Conclusion; reason: string; summary: string; latency_seconds: number | null; max_latency_seconds: number;
   quality_score: number | null; flags: string[]; created_at: string;
 }
 export interface VerdictListItem extends VerdictRow { host: string; started_at: string; simulation_name: string }
@@ -93,10 +107,12 @@ export interface Accepted extends Suggestion {
 }
 
 export interface RunDetail extends RunRow {
+  job: Job | null;
   campaign_name: string | null;
   simulation: { technique: string; technique_name: string; tactics: string[]; platform: string; description: string };
   findings: {
     duplicates?: { rule_name: string; entity: string | null; first_alert_id: string; duplicate_ids: string[] }[];
+    blocks?: { event_id: string; control: string; detail: string; method: string; confidence: number; confirmed: boolean }[];
     incorrect?: { alert_id: string; rule_name: string; kind: string; detail: string }[];
   };
   steps: { at: string; name: string; status: string; detail: string }[];
@@ -129,6 +145,7 @@ export interface Atomic {
 export interface SyntheticOptions {
   drop_feeds: string[]; rename_binary: boolean; alert_delay_seconds: number; duplicate_alerts: number;
   suppress_alerts: boolean; stray_alert: boolean; noise: number; clock_skew_seconds: number; fail_execution: boolean;
+  program_error: boolean; blocked: boolean; bare_alerts: boolean;
 }
 export interface Campaign {
   id: string; name: string; description: string; seed: number; data_origin: Origin; parent_id: string | null;
@@ -136,6 +153,7 @@ export interface Campaign {
 }
 export interface CampaignListItem extends Campaign { runs: number; metrics: Metrics }
 export interface CampaignDetail extends Campaign {
+  job: Job | null;
   items: { simulation_id: string; host: string; options: SyntheticOptions }[]; metrics: Metrics;
   verdicts: (VerdictRow & { host: string; started_at: string; options: Record<string, unknown> })[];
   reruns: { id: string; name: string; created_at: string }[]; open_suggestions: number;
@@ -176,7 +194,8 @@ export interface BenchResult {
   results: { event_id: string; timestamp: string; host: string; matched: boolean; summary: string; explanation: Explanation }[];
 }
 
-export type CoverageState = "no_rule" | "rule_only" | "telemetry_gap" | "validated_failing" | "validated_detected";
+export type CoverageState =
+  | "no_rule" | "rule_only" | "telemetry_gap" | "validated_failing" | "possibly_detected" | "validated_prevented" | "validated_detected";
 export interface Coverage {
   technique: string; state: CoverageState; rules_enabled: number; rules_total: number;
   verdicts: Record<string, number>; run_ids: string[];
@@ -211,9 +230,7 @@ export interface Batch {
   alerts: number; duplicates: number; error_count: number; errors: { record: number; message: string }[];
   created_by: string;
 }
-export interface Ingested extends Batch {
-  evaluated: { run_id: string; before: VerdictName | null; after: VerdictName | null; error: string | null }[];
-}
+export interface Ingested extends Batch { job: Job | null }
 export interface SourceRow {
   data_origin: Origin; host: string; source: string; service: string | null; events: number;
   first_event_at: string; last_event_at: string; last_ingest_at: string;

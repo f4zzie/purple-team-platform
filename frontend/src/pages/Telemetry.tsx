@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { get, post } from "../api";
+import { finished, get, post } from "../api";
 import { count, words } from "../format";
 import { useAction, useApi, useApp, useParam, useRole, useTitle } from "../hooks";
-import type { AlertRow, Batch, EventRow, Ingested, Page, SourceRow } from "../types";
+import type { AlertRow, Batch, EventRow, Ingested, Job, Page, SourceRow } from "../types";
 import { Button, Empty, ErrorBox, Facts, Input, Load, PageHead, Pager, Panel, Search, Select, Table, Tabs, TextArea, Time } from "../ui";
 import { Verdict } from "../verdict";
 import { EventDialog, OriginSwitch } from "./shared";
@@ -12,16 +12,17 @@ const LIMIT = 50;
 
 export function Telemetry() {
   useTitle("Telemetry");
-  const [tab, setTab] = useParam("tab", "sources");
   const analyst = useRole("analyst");
+  const [tab, setTab] = useParam("tab", analyst ? "sources" : "events");
   return (
     <>
       <PageHead title="Telemetry" lead="What arrived, from where, and when it was last seen."><OriginSwitch /></PageHead>
-      <Tabs tabs={[["sources", "Sources"], ["events", "Events"], ["alerts", "Alerts"], ["batches", "Imports"], ...(analyst ? [["upload", "Upload"], ["wazuh", "Wazuh"]] as const : [])]} active={tab} onChange={setTab} />
-      {tab === "sources" && <Sources />}
+      {!analyst && <p>Lab telemetry and raw records require an analyst or administrator.</p>}
+      <Tabs tabs={[...(analyst ? [["sources", "Sources"]] as const : []), ["events", "Events"], ["alerts", "Alerts"], ...(analyst ? [["batches", "Imports"], ["upload", "Upload"], ["wazuh", "Wazuh"]] as const : [])]} active={tab} onChange={setTab} />
+      {tab === "sources" && analyst && <Sources />}
       {tab === "events" && <Events />}
       {tab === "alerts" && <Alerts />}
-      {tab === "batches" && <Batches />}
+      {tab === "batches" && analyst && <Batches />}
       {tab === "upload" && analyst && <Upload />}
       {tab === "wazuh" && analyst && <Wazuh />}
     </>
@@ -148,15 +149,19 @@ function Upload() {
   const [host, setHost] = useState("");
   const [label, setLabel] = useState("");
   const [result, setResult] = useState<Ingested>();
+  const [job, setJob] = useState<Job | null>();
   const [problem, setProblem] = useState("");
   const send = useAction(async () => {
     setResult(undefined);
+    setJob(undefined);
     setProblem("");
     let map: unknown = null;
     if (parser === "generic") {
       try { map = JSON.parse(mapping); } catch { setProblem("The mapping is not valid JSON."); return; }
     }
-    setResult(await post<Ingested>("/telemetry/upload", { content: file ? await file.text() : content, parser, mapping: map, host: host || null, label: label || file?.name || "" }));
+    const batch = await post<Ingested>("/telemetry/upload", { content: file ? await file.text() : content, parser, mapping: map, host: host || null, label: label || file?.name || "" });
+    setResult(batch);
+    setJob(await finished(batch.job));
   });
   return (
     <form className="stack" onSubmit={(e) => { e.preventDefault(); void send.run(); }}>
@@ -179,9 +184,10 @@ function Upload() {
       {result && (
         <Panel title="Result">
           <BatchFacts b={result} />
-          {result.evaluated.length === 0 ? <p className="muted">No finished lab run covers this host and time.</p> : (
+          {result.job === null ? <p className="muted">No finished lab run covers this host and time.</p>
+            : !job?.result?.evaluated ? <p className="muted" role="status">{send.busy ? "The records are stored. Runs on this host and time are being judged again." : "The records are stored, but judging failed."}</p> : (
             <Table label="Runs judged again" head={["Run", "Before", "After"]}>
-              {result.evaluated.map((e) => <tr key={e.run_id}><td><Link to={`/runs/${e.run_id}`}>{e.run_id.slice(0, 8)}</Link></td><td><Verdict name={e.before} /></td><td>{e.error ?? <Verdict name={e.after} />}</td></tr>)}
+              {job.result.evaluated.map((e) => <tr key={e.run_id}><td><Link to={`/runs/${e.run_id}`}>{e.run_id.slice(0, 8)}</Link></td><td><Verdict name={e.before} /></td><td>{e.error ?? <Verdict name={e.after} />}</td></tr>)}
             </Table>
           )}
         </Panel>

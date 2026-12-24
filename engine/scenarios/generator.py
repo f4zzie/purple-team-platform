@@ -33,7 +33,10 @@ class FailureModes:
     stray_alert: bool = False
     noise: int = 12
     clock_skew_seconds: float = 0.0
-    fail_execution: bool = False
+    fail_execution: bool = False  # the program does not start
+    program_error: bool = False  # the program starts and ends with an error before it does anything
+    blocked: bool = False  # as before, and a control records that it was the cause
+    bare_alerts: bool = False  # the SIEM drops every field that names a process, user or event
 
     def __post_init__(self) -> None:
         if not 0 <= self.noise <= 500 or not 0 <= self.duplicate_alerts <= 20:
@@ -64,6 +67,8 @@ def run(
     spec = definition.synthetic
     if spec is None:
         raise ValueError(f"'{definition.id}' has no synthetic steps")
+    if modes.blocked and definition.platform != "windows":
+        raise ValueError("a blocked run can only be generated for Windows")
     if modes.fail_execution:
         return SyntheticRun([], [], started_at, "Injected failure: the test process could not be started.")
     # Seeded with the simulation id too, so two simulations in one campaign do not share process ids.
@@ -74,6 +79,11 @@ def run(
     factory = RecordFactory(rng, host, definition.platform, user, modes.clock_skew_seconds, ids)
     timed = _Timeline(definition, factory, marker, started_at, modes)
     records = timed.build()
+    failure = None
+    if modes.program_error or modes.blocked:
+        failure = "Injected failure: the test process ended with exit status 1."
+        timed.last = started_at + timedelta(seconds=1)
+        records = [records[0], *([timed.block_record()] if modes.blocked else [])]
     ended_at = timed.last + timedelta(seconds=2)
     records += benign_records(factory, started_at, (ended_at - started_at).total_seconds(), modes.noise)
     events = [windows.normalise(windows.from_json(r), r, source=SOURCE) for r in records]
@@ -82,7 +92,7 @@ def run(
     alerts = [] if modes.suppress_alerts else _raise_alerts(events, enabled_rules, modes, rng)
     if modes.stray_alert:
         alerts.append(_stray(host, started_at, ids))
-    return SyntheticRun(events, alerts, ended_at)
+    return SyntheticRun(events, alerts, ended_at, failure)
 
 
 def _dropped(event: Event, feeds: tuple[str, ...]) -> bool:
@@ -130,6 +140,24 @@ class _Timeline:
                 records.append(self._step(step, at, index))
                 self.last = max(self.last, at)
         return records
+
+    def block_record(self) -> dict[str, Any]:
+        """Defender's attack surface reduction refuses the first program that the test runner starts."""
+        runner = self.processes[""]
+        first = next((s for s in self.spec.steps if s.image), None)
+        return self.factory.record(
+            self.start + timedelta(milliseconds=600),
+            1121,
+            {
+                "Product Name": "Microsoft Defender Antivirus",
+                "ID": "d1e49aac-8f56-4280-b9ba-993a6d77406c",
+                "Path": first.image if first else runner.image,
+                "Process Name": runner.image,
+                "Parent Commandline": runner.command_line,
+            },
+            channel="Microsoft-Windows-Windows Defender/Operational",
+            provider="Microsoft-Windows-Windows Defender",
+        )
 
     def _step(self, step: SyntheticStep, when: datetime, index: int) -> dict[str, Any]:
         f = self.factory
@@ -227,11 +255,19 @@ def _raise_alerts(events: list[Event], rules: list[SigmaRule], modes: FailureMod
             true_time = event.timestamp - timedelta(seconds=modes.clock_skew_seconds)
             when = true_time + timedelta(seconds=round(rng.uniform(2, 20), 3) + modes.alert_delay_seconds)
             for copy in range(1 + modes.duplicate_alerts):
-                alerts.append(_alert(rule, event, when + timedelta(seconds=copy * 7)))
+                alerts.append(_alert(rule, event, when + timedelta(seconds=copy * 7), modes.bare_alerts))
     return alerts
 
 
-def _alert(rule: SigmaRule, event: Event, when: datetime) -> Alert:
+def _alert(rule: SigmaRule, event: Event, when: datetime, bare: bool = False) -> Alert:
+    entity: dict[str, Any] = {
+        "event_ids": (event.id,),
+        "process_guid": event.process_guid,
+        "pid": event.pid,
+        "image": event.ecs.get("process.executable"),
+        "user": event.user,
+    }
+    raw: dict[str, Any] = {"tags": ["synthetic"], "rule": {"id": rule.id, "title": rule.title}}
     return Alert(
         id="al-" + fingerprint(SOURCE, rule.id, event.id, when.isoformat()),
         timestamp=when,
@@ -242,12 +278,8 @@ def _alert(rule: SigmaRule, event: Event, when: datetime) -> Alert:
         severity=rule.level if rule.level in SEVERITIES else "medium",
         techniques=rule.techniques,
         sigma_id=rule.id,
-        event_ids=(event.id,),
-        process_guid=event.process_guid,
-        pid=event.pid,
-        image=event.ecs.get("process.executable"),
-        user=event.user,
-        raw={"tags": ["synthetic"], "rule": {"id": rule.id, "title": rule.title}, "event_id": event.id},
+        raw=raw if bare else raw | {"event_id": event.id},
+        **({} if bare else entity),
     )
 
 

@@ -12,7 +12,7 @@ from typing import Any
 
 from engine import attack
 from engine.events import Alert, Event, parse_time
-from engine.normalize import windows
+from engine.normalize import auditd, windows
 from engine.normalize.base import (
     ParseResult,
     basename,
@@ -24,7 +24,12 @@ from engine.normalize.base import (
     to_int,
 )
 
-VERSION = "1.0"
+VERSION = "1.1"
+
+# Wazuh writes alerts from this level on (log_alert_level). Archives also show rules below it, which raised nothing.
+ALERT_LEVEL = 3
+# Records in which the kernel or a policy daemon says that something was refused.
+_REFUSALS = ("AVC", "USER_AVC", "FANOTIFY")
 
 
 def severity(level: int) -> str:
@@ -124,7 +129,21 @@ def _audit_event(audit: dict[str, Any], value: dict[str, Any], agent_name: str, 
     ordered = [str(args[k]) for k in sorted(args, key=lambda k: to_int(k[1:]) or 0) if re.fullmatch(r"a\d+", k)]
     fields: dict[str, Any] = {k: v for k, v in audit.items() if not isinstance(v, dict | list)}
     fields |= args
-    exe = audit.get("exe")
+    # Wazuh passes on only some fields, and not those of a refusal. The original records are in full_log.
+    login = audit
+    records = auditd.split_event(str(value.get("full_log") or ""))
+    for kind, seconds, found in records:
+        when = parse_time(seconds)  # Wazuh's own time is that of the analysis, often seconds later
+        if kind == "SYSCALL":
+            fields = fields | found
+            login = found
+        elif kind == "EXECVE":
+            ordered = [str(found[f"a{i}"]) for i in range(to_int(found.get("argc")) or 0) if f"a{i}" in found]
+            fields |= found
+    for kind, _, found in records:  # last, so that nothing hides what was refused
+        if kind in _REFUSALS:
+            fields |= found | {"type": kind}
+    exe = login.get("exe")
     return _event(
         value,
         agent_name,
@@ -137,10 +156,10 @@ def _audit_event(audit: dict[str, Any], value: dict[str, Any], agent_name: str, 
             "process.executable": exe,
             "process.name": basename(exe),
             "process.command_line": " ".join(ordered) or audit.get("command"),
-            "process.pid": to_int(audit.get("pid")),
-            "process.parent.pid": to_int(audit.get("ppid")),
+            "process.pid": to_int(login.get("pid")),
+            "process.parent.pid": to_int(login.get("ppid")),
             "process.working_directory": audit.get("cwd"),
-            "user.id": audit.get("auid") or audit.get("uid"),
+            "user.id": auditd.user_of(login),
         },
     )
 
@@ -180,7 +199,7 @@ def _event(
     if not host:
         raise ValueError("agent.name is missing")
     return Event(
-        id="ev-" + fingerprint("wazuh", host, value.get("id") or value),
+        id="ev-" + fingerprint("wazuh", host, *_identity(value)),
         timestamp=when,
         host=host,
         source="wazuh",
@@ -195,20 +214,30 @@ def _event(
     )
 
 
+def _identity(value: dict[str, Any]) -> tuple[Any, ...]:
+    """What the alert and the archive record of one event have in common.
+
+    Wazuh's `id` is not among it: it is a position in the alert file. Archive records that raised no alert share
+    the id of their neighbours, and the two records of one event can have different ones.
+    """
+    content = value.get("full_log") or value.get("data") or {k: v for k, v in value.items() if k != "id"}
+    return str(value.get("timestamp") or value.get("@timestamp")), str(value.get("location") or ""), content
+
+
 def _alert(value: dict[str, Any], event: Event, when: Any) -> Alert | None:
     rule = value.get("rule")
     if not isinstance(rule, dict) or rule.get("id") is None:
         return None
     level = to_int(rule.get("level")) or 0
-    if level == 0:
-        return None  # level 0 means "ignore" in Wazuh; no alert is raised
+    if level < ALERT_LEVEL:
+        return None
     mitre = rule.get("mitre")
     ids = mitre.get("id") if isinstance(mitre, dict) else None
     ids = ids if isinstance(ids, list) else [ids] if ids else []
     techniques = tuple(dict.fromkeys(attack.canonical(str(t)) for t in ids))
     user = event.user
     return Alert(
-        id="al-" + fingerprint("wazuh", str(value.get("id") or ""), str(rule["id"]), event.id, when.isoformat()),
+        id="al-" + fingerprint("wazuh", str(rule["id"]), event.id, when.isoformat()),
         timestamp=when,
         host=event.host,
         source="wazuh",

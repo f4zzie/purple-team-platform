@@ -12,10 +12,12 @@ from typing import Any
 from engine.events import Event, parse_time
 from engine.normalize.base import MAX_RECORDS, ParseError, ParseResult, basename, clean, fingerprint, to_int
 
-VERSION = "1.0"
+VERSION = "1.2"
 
 _HEAD = re.compile(r"^(?:node=(?P<node>\S+) )?type=(?P<type>\S+) msg=audit\((?P<time>\d+\.\d+):(?P<serial>\d+)\):\s*")
 _PAIR = re.compile(r"""([A-Za-z0-9_\-]+)=("[^"]*"|'[^']*'|\S*)""")
+_JOINT = re.compile(r"\s+(?=type=\S+ msg=audit\()")
+_AVC = re.compile(r"avc:\s+(denied|granted)\s+\{([^{}]*)\}")
 _HEX = re.compile(r"(?:[0-9A-F]{2})+")
 
 
@@ -23,7 +25,9 @@ def parse(text: str, *, host: str | None = None) -> ParseResult:
     result = ParseResult()
     rows: list[tuple[int, dict[str, Any], str, str, str]] = []
     context: dict[tuple[str, str], dict[str, Any]] = {}
-    for number, line in enumerate(text.splitlines(), 1):
+    # Not splitlines(): auditd's usual format "enriched" puts the character U+001D between a record and the names
+    # that belong to its numbers, and splitlines() breaks there.
+    for number, line in enumerate(text.split("\n"), 1):
         line = line.strip()
         if not line or line == "----":
             continue
@@ -57,10 +61,10 @@ def parse(text: str, *, host: str | None = None) -> ParseResult:
             "process.executable": exe,
             "process.name": basename(exe),
             "process.command_line": " ".join(args) if is_exec else None,
-            "process.pid": to_int(shared.get("pid")),
-            "process.parent.pid": to_int(shared.get("ppid")),
+            "process.pid": to_int(shared.get("pid", fields.get("pid"))),
+            "process.parent.pid": to_int(shared.get("ppid", fields.get("ppid"))),
             "process.working_directory": shared.get("cwd"),
-            "user.id": shared.get("auid"),
+            "user.id": user_of(shared),
             "file.path": fields.get("name") if fields["type"] == "PATH" else None,
         }
         result.events.append(
@@ -84,6 +88,21 @@ def parse(text: str, *, host: str | None = None) -> ParseResult:
     return result
 
 
+def user_of(fields: dict[str, Any]) -> Any:
+    """The login user stays the same through sudo and su. Services have none; then it is the effective account."""
+    login = fields.get("auid")
+    return fields.get("uid") if login in (None, "", "-1", "4294967295") else login
+
+
+def split_event(text: str) -> list[tuple[str, float, dict[str, Any]]]:
+    """The records of one event that a shipper has joined into one line, as (type, time, fields)."""
+    out = []
+    for part in _JOINT.split(text):
+        if head := _HEAD.match(part):
+            out.append((head["type"], float(head["time"]), _pairs(part[head.end() :], head["type"])))
+    return out
+
+
 def _pairs(body: str, record_type: str) -> dict[str, Any]:
     fields: dict[str, Any] = {}
     for key, value in _PAIR.findall(body):
@@ -93,6 +112,8 @@ def _pairs(body: str, record_type: str) -> dict[str, Any]:
             fields[key] = bytes.fromhex(value).decode("utf-8", "replace").replace("\x00", " ")
         else:
             fields[key] = value
+    if avc := _AVC.search(body):  # SELinux writes its decision outside the key=value scheme
+        fields["avc"], fields["perms"] = avc[1], avc[2].strip()
     return fields
 
 

@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "The public key that belongs to the published development secret. The agent refuses it."
+regexes = ['''2mlivJbIBZt8lFCIpXEL1/fpKnxpif5UVIKxSveQtXQ=''']

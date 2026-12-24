@@ -1,0 +1,14 @@
+[Unit]
+Description=Purple team lab agent
+After=network-online.target auditd.service wazuh-agent.service
+Wants=network-online.target
+
+[Service]
+User=ptp-agent
+StateDirectory=ptp-agent
+ExecStart=/opt/ptp/ptp-agent -config /opt/ptp/agent.json
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

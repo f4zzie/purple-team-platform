@@ -16,6 +16,17 @@ Every error has one shape:
 
 401 not signed in, 403 role or CSRF token, 404 unknown object, 409 conflict with the present state, 413 too large, 422 invalid input, 429 too many sign-in attempts (with `Retry-After`), 502 Wazuh or GitHub did not answer properly. Rejected input is described but not repeated in the answer.
 
+429 with the code `busy` means that 100 jobs are waiting already.
+
+## Background jobs
+Judging a run, fetching from Wazuh and running a campaign can take longer than a request should. These routes store what is to be done and answer at once. The answer has a `job` (or `null` if nothing is to be done):
+
+```json
+{"id": "...", "kind": "evaluate", "state": "queued", "done": 0, "total": 1, "result": null, "error": "", "...": "..."}
+```
+
+Ask `GET /jobs/{id}` until `state` is `done` or `failed`; `error` says why it failed. Until then a run keeps its former verdict, or has none. The same request repeated before the job starts joins the waiting job. A job that is interrupted by a restart runs again, at most three times; a campaign continues with the first missing run.
+
 ## Lists
 `limit` and `offset` page through `{"items", "total"}`. `origin` is `synthetic` or `lab`; the two are never mixed in one figure.
 
@@ -37,13 +48,14 @@ The answer is the run with its verdict, here `TELEMETRY_MISSING`, and the eviden
 <!-- routes: start -->
 | Method | Path | Needs | Fields (query or body; * required) |
 |---|---|---|---|
-| POST | `/agent/jobs/{job_id}/result` | agent token | status*, reason, detail, exit_code, output, truncated, pid, hostname*, started_at*, ended_at*, agent_time* |
-| POST | `/agent/poll` | agent token | version*, hostname*, platform*, execute_enabled*, agent_time* |
+| POST | `/agent/jobs/{job_id}/ack` | agent token | instance* |
+| POST | `/agent/jobs/{job_id}/result` | agent token | status*, reason, detail, exit_code, output, truncated, pid, launcher_pid, hostname*, started_at*, ended_at*, agent_time* |
+| POST | `/agent/poll` | agent token | version*, hostname*, platform*, execute_enabled*, agent_time*, protocol, instance |
 | GET | `/agents` | viewer |  |
 | POST | `/agents` | admin | name*, target_id* |
 | POST | `/agents/{agent_id}/revoke` | admin |  |
 | GET | `/alerts` | viewer | origin, host, q, limit, offset |
-| GET | `/alerts/{alert_id}` | viewer |  |
+| GET | `/alerts/{alert_id}` | analyst |  |
 | GET | `/atomics` | viewer | q, technique, platform, limit, offset |
 | POST | `/atomics/import` | admin | technique, source, commit |
 | GET | `/atomics/{guid}/template` | analyst |  |
@@ -66,11 +78,13 @@ The answer is the run with its verdict, here `TELEMETRY_MISSING`, and the eviden
 | GET | `/campaigns/{campaign_id}` | viewer |  |
 | POST | `/campaigns/{campaign_id}/rerun` | analyst | name |
 | GET | `/events` | viewer | origin, host, feed, since, until, limit, offset |
-| GET | `/events/{event_id}` | viewer |  |
+| GET | `/events/{event_id}` | analyst |  |
 | GET | `/health` | public |  |
 | GET | `/ingest-tokens` | admin |  |
 | POST | `/ingest-tokens` | admin | name* |
 | POST | `/ingest-tokens/{token_id}/revoke` | admin |  |
+| GET | `/jobs` | viewer | state, limit, offset |
+| GET | `/jobs/{job_id}` | viewer |  |
 | GET | `/lab/public-key` | analyst |  |
 | GET | `/meta` | viewer |  |
 | GET | `/openapi.json` | viewer |  |
@@ -106,10 +120,10 @@ The answer is the run with its verdict, here `TELEMETRY_MISSING`, and the eviden
 | GET | `/targets` | viewer |  |
 | POST | `/targets` | admin | hostname*, platform*, description, lab_confirmed |
 | PATCH | `/targets/{target_id}` | admin | active* |
-| GET | `/telemetry/batches` | viewer | limit, offset |
+| GET | `/telemetry/batches` | analyst | limit, offset |
 | POST | `/telemetry/ingest` | ingest token | parser, mapping, host |
 | GET | `/telemetry/parsers` | viewer |  |
-| GET | `/telemetry/sources` | viewer |  |
+| GET | `/telemetry/sources` | analyst |  |
 | POST | `/telemetry/upload` | analyst | content*, parser, mapping, host, label |
 | GET | `/users` | admin |  |
 | POST | `/users` | admin | username*, password*, role* |

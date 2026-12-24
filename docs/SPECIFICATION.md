@@ -43,10 +43,12 @@ Sigma semantics (mitigate: conformance tests against real SigmaHQ rules and diff
 ## As built
 Where the product differs from the text above, or makes it more exact:
 
+- The verdict model has four more verdicts: `PREVENTED`, `POSSIBLY_DETECTED`, `EXECUTION_FAILED` and `INSUFFICIENT_EVIDENCE`. The outcome of the execution is stored apart from the verdict. [ARCHITECTURE.md](ARCHITECTURE.md) has the exact rules.
+- The demo campaign yields every verdict except `INSUFFICIENT_EVIDENCE`, which means that a lab agent never reported back.
 - `TELEMETRY_PARTIAL` also stands for "no expected event at all, although the source delivered others". `TELEMETRY_MISSING` is reserved for sources that delivered nothing. A filter and a dead source need different repairs.
 - A third executor, `manual`, records what a person did on a lab host: start, marker, finish, then import or fetch the telemetry.
 - Campaigns consist of synthetic runs only. Runs through the agent and manual runs are single runs.
 - The seed fixes behaviour, noise and delays, not process ids and record numbers. Otherwise one run's events could fill a gap in another.
 - "Two points in time" are compared as two campaigns or as two coverage snapshots.
-- Additional tables: login_attempts, agent_jobs, ingest_tokens, ingest_batches, atomic_tests, run_events, run_alerts. See [DATABASE.md](DATABASE.md).
-- Not done live: Wazuh and Windows hosts. See [LIMITATIONS.md](LIMITATIONS.md).
+- Additional tables: login_throttle, agent_jobs, ingest_tokens, ingest_batches, atomic_tests, run_events, run_alerts. See [DATABASE.md](DATABASE.md).
+- Wazuh was tested live in a small Linux lab ([LAB.md](LAB.md)), Windows hosts were not. See [LIMITATIONS.md](LIMITATIONS.md).

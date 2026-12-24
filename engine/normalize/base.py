@@ -73,11 +73,12 @@ def iter_json(text: str) -> Iterator[tuple[int, Any, str | None]]:
         for number, record in enumerate(records, 1):
             yield number, record, None
         return
-    if not any(_is_object(line) for line in stripped.splitlines()[:5]):
+    if not any(_is_object(line) for line in stripped.split("\n", 5)[:5]):
         yield from _iter_concatenated(stripped)
         return
     number = 0
-    for line in stripped.splitlines():
+    # Not splitlines(): that also breaks at characters like U+2028, which may stand inside a JSON text.
+    for line in stripped.split("\n"):
         line = line.strip()
         if not line:
             continue

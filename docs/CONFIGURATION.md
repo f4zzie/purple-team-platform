@@ -12,8 +12,8 @@ Settings come from environment variables or from `.env` in the working directory
 | `PTP_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`; JSON lines on standard error |
 | `PTP_SESSION_IDLE_MINUTES` | 60 | A session ends after this much inactivity |
 | `PTP_SESSION_ABSOLUTE_HOURS` | 12 | A session ends after this time in any case |
-| `PTP_LOGIN_MAX_FAILURES` | 5 | Failures before sign-in is refused with 429 |
-| `PTP_LOGIN_WINDOW_MINUTES` | 15 | Period in which failures count |
+| `PTP_LOGIN_MAX_FAILURES` | 5 | Attempts per name and address before the first wait. Other limits are multiples, see SECURITY.md |
+| `PTP_LOGIN_WINDOW_MINUTES` | 15 | Quiet period after which failures are forgotten, and the longest wait |
 | `PTP_MAX_UPLOAD_MB` | 20 | Largest telemetry upload |
 | `PTP_EVENT_LOAD_LIMIT` | 20000 | Most events judged for one run. More is an error, not a cut-off list |
 | `PTP_FRONTEND_DIR` | `frontend/dist` | Built interface |
@@ -40,4 +40,13 @@ Wazuh stores events that raised no alert only if `<logall_json>yes</logall_json>
 | `max_output_bytes` | 65536 (at most 1 MiB) | Output kept per test |
 | `poll_seconds` | 10 | Pause between polls |
 
+The agent keeps three things beside `state_file`: `<state_file>.lock` (one agent at a time), `<state_file>.outbox/` (results that the server has not confirmed; `*.rejected` are results it refused), and the state itself with the agent's instance id. Do not copy them to another host.
+
 Unknown keys are an error. On Unix, the configuration, token and allow-list must not be writable by group or others.
+
+## Project isolation (0007)
+
+One installation serves one tenant/project database. PTP_TENANT_ID (local)
+and PTP_PROJECT_ID (default) bind on first startup after migration. Set both
+before first use. PTP_PROJECT_MEMBERS optionally restricts eligible local
+accounts to a comma-separated list. See SECURITY.md before migrating.

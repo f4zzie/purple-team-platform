@@ -44,13 +44,14 @@ The application is at http://127.0.0.1:8101, PostgreSQL at 127.0.0.1:5441. Both 
 Set `PTP_ENV=production` and add the public name to `PTP_ALLOWED_HOSTS`. The proxy must terminate TLS and pass the `Host` header on. In production the session cookie is `Secure`, so signing in works over https only (browsers make an exception for this machine itself).
 
 ## The lab agent
-1. Build it: `make agent`, or for a Windows host `cd integrations/agent && GOOS=windows go build -o ptp-agent.exe .`
-2. In the interface, under Lab and agents: register the host, then the agent. The page shows the token once and a ready `agent.json`.
-3. On the lab host put `ptp-agent`, `agent.json`, a file `token`, and a directory `tests` with the definitions you approve (from `integrations/agent/tests`) into one directory that only the agent's user can write to.
-4. Run `ptp-agent -digests tests` and store the entries you approve in `allowlist.json`.
-5. Try it: `ptp-agent -config agent.json -once`. Without `-once` it keeps polling.
+1. The server needs a secret of its own: run `uv run ptp init`, or set `PTP_SECRET_KEY`. With the development secret it refuses agents.
+2. Build it: `make agent`, or for a Windows host `cd integrations/agent && GOOS=windows go build -o ptp-agent.exe .`
+3. In the interface, under Lab and agents: register the host, then the agent. The page shows the token once and a ready `agent.json`.
+4. On the lab host put `ptp-agent`, `agent.json`, a file `token`, and a directory `tests` with the definitions you approve (from `integrations/agent/tests`) into one directory that only the agent's user can write to.
+5. Run `ptp-agent -digests tests` and store the entries you approve in `allowlist.json`.
+6. Try it: `ptp-agent -config agent.json -once`. Without `-once` it keeps polling.
 
 It performs dry runs until `"execute": true` is set in `agent.json`. It refuses to execute as root unless `allow_root` is set as well.
 
 ## Update and removal
-Update: stop the server, back up the database, replace the code, then `uv sync`, build the interface, `uv run ptp migrate`. The server refuses to start on an outdated schema. Removal: delete the directory; nothing is stored elsewhere.
+Update: stop the server, back up the database, replace the code, then `uv sync`, build the interface, `uv run ptp migrate`. The server refuses to start on an outdated schema. Update the server **before** the lab agents: agents of version 1.0 keep working with a new server, but an old server refuses agents of version 1.1. Removal: delete the directory; nothing is stored elsewhere.
