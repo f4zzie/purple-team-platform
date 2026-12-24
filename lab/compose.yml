@@ -29,7 +29,7 @@ services:
 
   manager:
     container_name: ptp-lab-manager
-    image: wazuh/wazuh-manager:4.14.12@sha256:f7886406c49da4aa4fe3636f3e9e2d564c8b97c45e72c28d6c73f011114a2290
+    image: wazuh/wazuh-manager:5.0.0@sha256:ae653083a01e0cd7c442e21e903e1f55184a331ef9269ecbbafee8866ad4c171
     environment:
       INDEXER_URL: https://indexer.ptp-lab.test:9200
       INDEXER_USERNAME: admin
