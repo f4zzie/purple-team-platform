@@ -1,0 +1,36 @@
+{
+  "integration": {
+    "metadata": {
+      "title": "ptp-lab",
+      "author": "purple-team-platform lab",
+      "description": "The lab's own detection. Its events are decoded by Wazuh's standard auditd integration."
+    },
+    "category": "system-activity",
+    "enabled": true
+  },
+  "rule": {
+    "metadata": {
+      "title": "Lab: account discovery with id",
+      "author": "purple-team-platform lab",
+      "description": "Start of /usr/bin/id. The only detection of the lab's own; everything else is Wazuh's standard content. Wazuh 4.x lab rule 100100."
+    },
+    "enabled": true,
+    "status": "experimental",
+    "level": "low",
+    "logsource": { "product": "ptp-lab", "service": "auditd" },
+    "detection": {
+      "condition": "selection",
+      "selection": {
+        "wazuh.integration.name": "auditd",
+        "event.code": "SYSCALL",
+        "event.action": "started",
+        "process.executable": "/usr/bin/id"
+      }
+    },
+    "mitre": {
+      "tactic": { "id": ["TA0007"], "name": ["Discovery"] },
+      "technique": { "id": ["T1033"], "name": ["System Owner/User Discovery"] }
+    },
+    "tags": ["attack.discovery", "attack.t1033"]
+  }
+}
