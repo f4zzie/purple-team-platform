@@ -17,12 +17,12 @@ Settings come from environment variables or from `.env` in the working directory
 | `PTP_MAX_UPLOAD_MB` | 20 | Largest telemetry upload |
 | `PTP_EVENT_LOAD_LIMIT` | 20000 | Most events judged for one run. More is an error, not a cut-off list |
 | `PTP_FRONTEND_DIR` | `frontend/dist` | Built interface |
-| `PTP_WAZUH_INDEXER_URL`, `_USER`, `_PASSWORD` | empty | Wazuh indexer, https only. Read access to `wazuh-alerts-*` and `wazuh-archives-*` is enough |
+| `PTP_WAZUH_INDEXER_URL`, `_USER`, `_PASSWORD` | empty | Wazuh indexer, https only. Read access to `wazuh-alerts-*` and `wazuh-archives-*` (Wazuh 4.x) or `wazuh-findings-v5-*` and `wazuh-events-v5-*` (Wazuh 5.x) is enough |
 | `PTP_WAZUH_MANAGER_URL`, `_USER`, `_PASSWORD` | empty | Wazuh manager API, only for the list of agents |
 | `PTP_WAZUH_CA_FILE` | empty | CA certificate for both. Certificate checks cannot be switched off |
 | `PTP_POSTGRES_PASSWORD` | none | Read by `docker-compose.yml` only |
 
-Wazuh stores events that raised no alert only if `<logall_json>yes</logall_json>` is set on the manager and Filebeat ships the archives. Without them, missing telemetry cannot be told from telemetry that raised no alert.
+Wazuh 4.x stores events that raised no alert only if `<logall_json>yes</logall_json>` is set on the manager and Filebeat ships the archives. Without them, missing telemetry cannot be told from telemetry that raised no alert. Wazuh 5.x keeps every decoded event in `wazuh-events-v5-*`; events that no enabled integration decodes are dropped unless the policy indexes unclassified events.
 
 ## Lab agent (`agent.json`)
 

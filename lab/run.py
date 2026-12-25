@@ -2,10 +2,11 @@
 
     uv run python lab/run.py up          build and start everything
     uv run python lab/run.py run         run the five tests and print what the platform concludes
-    uv run python lab/run.py indexer     add the Wazuh indexer to the running lab
     uv run python lab/run.py down        remove the lab's containers, volumes and files
 
-With the indexer, `run` uses the platform's own Wazuh lookup; without it, it uploads the files that the manager wrote. Nothing is generated or changed on the way.
+Wazuh 5 decodes the agent's records into events in its indexer, and the indexer's detectors turn rule matches into
+findings; `run` reads both through the platform's own Wazuh lookup. Nothing is generated or changed on the way.
+Without KVM the virtual machine is emulated: the same lab, only slower.
 """
 
 from __future__ import annotations
@@ -38,11 +39,34 @@ CASES = {
     "lab-prevented": ("PREVENTED", "PREVENTED"),
     "lab-failed": ("EXECUTION_FAILED", "NOT_DETECTED"),
 }
-NEEDED_MB = {False: 2000, True: 3200}
+NEEDED_MB = 5000
+KVM = os.access("/dev/kvm", os.R_OK | os.W_OK)
+SLOWER = 1 if KVM else 6  # an emulated virtual machine boots and installs about this many times slower
+FILES = "ptp-lab-wazuh-files"  # the volume of lab/compose.yml that holds what Wazuh reads only from root
+INDEXER = "https://localhost:9200"
+MANAGER_API = "https://localhost:55000"
 
 
 def compose_command(*args: str) -> list[str]:
-    return ["docker", "compose", "--env-file", str(STATE / ".env"), "-f", str(LAB / "compose.yml"), *args]
+    files = ["-f", str(LAB / "compose.yml")] + (["-f", str(LAB / "compose.kvm.yml")] if KVM else [])
+    return ["docker", "compose", "--env-file", str(STATE / ".env"), *files, *args]
+
+
+def env() -> dict[str, str]:
+    return dict(line.split("=", 1) for line in (STATE / ".env").read_text().splitlines())
+
+
+def curl(service: str, method: str, url: str, user: str, body: Any = None, token: str = "") -> Any:
+    """A request from inside a container of the lab. The password goes in on standard input, not on a command line."""
+    config = f'user = "{user}"\n' if not token else f'header = "Authorization: Bearer {token}"\n'
+    command = ["exec", "-T", service, "curl", "-sk", "-K", "-", "-X", method, url]
+    if body is not None:
+        command += ["-H", "Content-Type: application/json", "--data-binary", json.dumps(body)]
+    answer = compose(*command, text=config, capture=True)
+    try:
+        return json.loads(answer)
+    except json.JSONDecodeError:
+        return answer.strip()
 
 
 def compose(*args: str, text: str | None = None, capture: bool = False) -> str:
@@ -94,113 +118,218 @@ class Platform:
         return job
 
 
+def password() -> str:
+    """Wazuh's rule: 12 to 64 characters with a lower and an upper case letter, a digit and one of . , _ + : @ % ^ = ~ -"""
+    return "Aa1." + secrets.token_urlsafe(18)
+
+
 def make_state(port: int) -> None:
     STATE.mkdir(mode=0o700, exist_ok=True)
     if not (STATE / ".env").exists():
         values = {
             "PTP_LAB_SECRET": secrets.token_urlsafe(48),
             "PTP_LAB_ADMIN_PASSWORD": secrets.token_urlsafe(18),
-            "PTP_LAB_INDEXER_PASSWORD": "Aa1." + secrets.token_urlsafe(18),
+            "PTP_LAB_INDEXER_PASSWORD": password(),  # the indexer's admin, which the platform reads with
+            "PTP_LAB_KIBANASERVER_PASSWORD": password(),
+            "PTP_LAB_MANAGER_PASSWORD": password(),  # the manager's own account in the indexer
+            "PTP_LAB_API_PASSWORD": password(),  # the Wazuh API's "wazuh"
+            "PTP_LAB_WUI_PASSWORD": password(),
             "PTP_LAB_PORT": str(port),
-            "PTP_LAB_KVM_GID": str(os.stat("/dev/kvm").st_gid),
         }
+        if KVM:
+            values["PTP_LAB_KVM_GID"] = str(os.stat("/dev/kvm").st_gid)
         (STATE / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items()))
         (STATE / ".env").chmod(0o600)
     certs = STATE / "certs"
-    if not (certs / "node.pem").exists():
-        certs.mkdir(exist_ok=True)
-        names = (
-            "subjectAltName=DNS:indexer.ptp-lab.test,DNS:manager.ptp-lab.test\nextendedKeyUsage=serverAuth,clientAuth"
+    if not (certs / "apid.pem").exists():
+        shutil.rmtree(certs, ignore_errors=True)
+        certs.mkdir()
+        openssl(
+            certs,
+            "req -x509 -newkey rsa:2048 -nodes -days 30 -subj /O=ptp-lab/CN=ptp-lab-ca -keyout ca.key -out ca.pem"
+            " -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign",
         )
-        (certs / "ext").write_text(names)
-        for args in (
-            "req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=ptp-lab-ca -keyout ca.key -out ca.pem",
-            "req -newkey rsa:2048 -nodes -subj /O=ptp-lab/CN=node -keyout node.key -out node.csr",
-            "x509 -req -in node.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 30 -extfile ext -out node.pem",
+        # Wazuh 5 accepts a server certificate only for its one purpose and with CA:FALSE stated.
+        for name, cn, use, names in (
+            ("indexer", "indexer", "serverAuth,clientAuth", "DNS:indexer.ptp-lab.test"),
+            ("remoted", "manager", "serverAuth", "DNS:manager.ptp-lab.test"),
+            ("apid", "manager", "serverAuth", "DNS:manager.ptp-lab.test,DNS:localhost,IP:127.0.0.1"),
         ):
-            command = ["openssl", *args.split()]
-            subprocess.run(command, cwd=certs, check=True, capture_output=True)  # noqa: S603
-        (certs / "ca.key").unlink()  # nothing else is to be signed
-        (certs / "node.key").chmod(0o644)  # read by the containers' own users; it is worth nothing outside the lab
+            (certs / f"{name}.ext").write_text(
+                "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
+                f"extendedKeyUsage={use}\nsubjectAltName={names}\n"
+            )
+            openssl(
+                certs, f"req -newkey rsa:2048 -nodes -subj /O=ptp-lab/CN={cn} -keyout {name}-key.pem -out {name}.csr"
+            )
+            openssl(
+                certs,
+                f"x509 -req -in {name}.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 30 -extfile {name}.ext -out {name}.pem",
+            )
+        for name in ("remoted", "apid"):  # agents and API clients get the chain
+            (certs / f"{name}.pem").write_text((certs / f"{name}.pem").read_text() + (certs / "ca.pem").read_text())
+        for leftover in [*certs.glob("*.csr"), *certs.glob("*.ext"), certs / "ca.key", certs / "ca.srl"]:
+            leftover.unlink(missing_ok=True)  # nothing else is to be signed
+        (certs / "ca.pem").chmod(0o644)  # read by the platform's container
+    wazuh_files()
 
 
-def up(port: int, indexer: bool) -> None:
-    if not os.access("/dev/kvm", os.R_OK | os.W_OK):
-        sys.exit("The lab host needs KVM: /dev/kvm is missing or not accessible.")
+def openssl(where: Path, args: str) -> None:
+    command = ["openssl", *args.split()]  # every part is fixed or made by this script
+    subprocess.run(command, cwd=where, check=True, capture_output=True)  # noqa: S603
+
+
+def image(service: str) -> str:
+    return next(
+        x.split("image: ")[1] for x in (LAB / "compose.yml").read_text().splitlines() if f"/wazuh-{service}:" in x
+    )
+
+
+def wazuh_files() -> None:
+    """Certificates and the indexer's configuration in the volume, owned by root: Wazuh 5 refuses anything else."""
+    files = STATE / "wazuh"
+    shutil.rmtree(files, ignore_errors=True)
+    files.mkdir()
+    for name in (
+        "ca.pem",
+        "indexer.pem",
+        "indexer-key.pem",
+        "remoted.pem",
+        "remoted-key.pem",
+        "apid.pem",
+        "apid-key.pem",
+    ):
+        shutil.copy(STATE / "certs" / name, files / name)
+    (files / "opensearch.yml").write_text(opensearch_yml())
+    subprocess.run(["docker", "volume", "create", FILES], check=True, capture_output=True)  # noqa: S603 S607
+    copy = "cp /from/* /files/ && chown root:101 /files/* && chmod 0640 /files/*"
+    command = ["docker", "run", "--rm", "--network", "none", "--user", "root", "--entrypoint", "sh"]
+    command += ["-v", f"{FILES}:/files", "-v", f"{files}:/from:ro", image("indexer"), "-c", copy]
+    subprocess.run(command, check=True)  # noqa: S603
+    shutil.rmtree(files)
+
+
+def opensearch_yml() -> str:
+    """The image's own configuration, as one node that is its own cluster. One node needs no bootstrap checks."""
+    command = ["docker", "run", "--rm", "--network", "none", "--entrypoint", "cat", image("indexer")]
+    shipped = subprocess.run(  # noqa: S603
+        [*command, "/usr/share/wazuh-indexer/config/opensearch.yml"], check=True, text=True, stdout=subprocess.PIPE
+    ).stdout
+    lines, skip = [], False
+    for line in shipped.splitlines():
+        key = line.split(":", 1)[0].strip()
+        if skip and line.startswith(("-", "#-")):
+            continue
+        skip = key == "cluster.initial_cluster_manager_nodes"
+        if skip or key in ("node.name", "cluster.name", "node.max_local_storage_nodes", "bootstrap.memory_lock"):
+            continue
+        lines.append(line)
+    lines += [
+        'node.name: "lab"',
+        'cluster.name: "ptp-lab"',
+        "discovery.type: single-node",
+        'node.max_local_storage_nodes: "1"',
+        "bootstrap.memory_lock: false",
+        "plugins.security.allow_default_init_securityindex: true",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def up(port: int) -> None:
+    if not KVM:
+        print("no access to /dev/kvm: the virtual machine is emulated, so the lab starts more slowly", flush=True)
     memory = dict(line.split(":") for line in Path("/proc/meminfo").read_text().splitlines())
     free = sum(int(memory[k].split()[0]) for k in ("MemAvailable", "SwapFree"))
-    if free // 1024 < NEEDED_MB[indexer]:
-        sys.exit(
-            f"Only {free // 1024} MB of memory and swap are available; the lab needs about {NEEDED_MB[indexer]} MB."
-        )
+    if free // 1024 < NEEDED_MB:
+        sys.exit(f"Only {free // 1024} MB of memory and swap are available; the lab needs about {NEEDED_MB} MB.")
     make_state(port)
-    compose("up", "-d", "--build", "server", "manager")
+    compose("up", "-d", "--build", "server", "indexer", "manager")
     platform = Platform()
     wait("the platform", platform.ready, 180)
     compose("exec", "-T", "server", "ptp", "create-admin", "lab", text=platform.password + "\n")
     platform.sign_in()
     register(platform)
+    wait("the Wazuh indexer", lambda: platform.call("GET", "/wazuh/status").get("reachable"), 300)
+    detection()
     compose("--profile", "host", "up", "-d", "--build", "host")
-    wait("the lab agent", lambda: platform.call("GET", "/agents")[0]["last_seen_at"], 600)
+    wait("the lab agent", lambda: platform.call("GET", "/agents")[0]["last_seen_at"], 600 * SLOWER)
     connected()
     print("the lab is ready")
 
 
 def connected() -> None:
     def active() -> bool:
-        command = compose_command("exec", "-T", "manager", "/var/ossec/bin/agent_control", "-l")
-        done = subprocess.run(command, text=True, capture_output=True)  # noqa: S603 - fails while the manager starts
-        return "Active" in done.stdout.partition(HOST)[2]
+        try:
+            token = curl("manager", "POST", f"{MANAGER_API}/security/user/authenticate?raw=true", login("wazuh"))
+            found = curl("manager", "GET", f"{MANAGER_API}/agents?name={HOST}&select=status", "", token=token)
+        except subprocess.CalledProcessError:  # while the manager starts
+            return False
+        items = found.get("data", {}).get("affected_items", []) if isinstance(found, dict) else []
+        return any(item.get("status") == "active" for item in items)
 
-    wait("the Wazuh agent", active, 300)
+    wait("the Wazuh agent", active, 300 * SLOWER)
 
 
-def indexer() -> None:
-    """Certificates and password of this lab instead of the image's demo ones; then alerts and archives are shipped."""
-    image = next(x.split("image: ")[1] for x in (LAB / "compose.yml").read_text().splitlines() if "wazuh-indexer:" in x)
-    env = dict(line.split("=", 1) for line in (STATE / ".env").read_text().splitlines())
-    tool = "OPENSEARCH_JAVA_HOME=/usr/share/wazuh-indexer/jdk bash plugins/opensearch-security/tools/hash.sh -env PW"
-    command = ["docker", "run", "--rm", "--network", "none", "-e", "PW", "--entrypoint", "bash", image, "-c", tool]
-    made = subprocess.run(  # noqa: S603
-        command, check=True, text=True, stdout=subprocess.PIPE, env=os.environ | {"PW": env["PTP_LAB_INDEXER_PASSWORD"]}
+def login(user: str) -> str:
+    key = {"admin": "PTP_LAB_INDEXER_PASSWORD", "wazuh": "PTP_LAB_API_PASSWORD"}[user]
+    return f"{user}:{env()[key]}"
+
+
+def detection() -> None:
+    """The lab's one rule of its own, as Wazuh 5 wants it: in an integration, promoted draft -> test -> custom, run by
+    a detector. Everything else is Wazuh's standard content, which ships with the indexer."""
+    admin = login("admin")
+    search = {"size": 200, "query": {"match_all": {}}}
+    found = curl("indexer", "POST", f"{INDEXER}/_plugins/_security_analytics/detectors/_search", admin, search)
+    if any(hit["_source"].get("name") == "ptp-lab" for hit in found.get("hits", {}).get("hits", [])):
+        return  # set up by an earlier `up`
+    content = json.loads((LAB / "manager" / "rule.json").read_text())
+    made = curl(
+        "indexer",
+        "POST",
+        f"{INDEXER}/_plugins/_content_manager/integrations",
+        admin,
+        {"resource": content["integration"]},
     )
-    digest = next(x for x in made.stdout.splitlines() if x.startswith("$2"))
-    users = {
-        "_meta": {"type": "internalusers", "config_version": 2},
-        "admin": {"hash": digest, "reserved": True, "backend_roles": ["admin"]},
+    if made.get("status") != 201:
+        sys.exit(f"The lab's integration was refused: {made}")
+    rule = curl(
+        "indexer",
+        "POST",
+        f"{INDEXER}/_plugins/_content_manager/rules",
+        admin,
+        {"integration": made["message"], "resource": content["rule"]},
+    )
+    if rule.get("status") != 201:
+        sys.exit(f"The lab's rule was refused: {rule}")
+    for space in ("draft", "test"):
+        changes = curl("indexer", "GET", f"{INDEXER}/_plugins/_content_manager/promote?space={space}", admin)
+        done = curl(
+            "indexer", "POST", f"{INDEXER}/_plugins/_content_manager/promote", admin, {"space": space, **changes}
+        )
+        if done.get("status") != 200:
+            sys.exit(f"Promoting the lab's rule from {space} failed: {done}")
+    detector = {
+        "type": "detector",
+        "name": "ptp-lab",
+        "detector_type": "ptp-lab",
+        "enabled": True,
+        "schedule": {"period": {"interval": 1, "unit": "MINUTES"}},
+        "inputs": [
+            {
+                "detector_input": {
+                    "description": "The lab's rule on the events of auditd",
+                    "indices": ["wazuh-events-v5-system-activity"],
+                    "custom_rules": [{"id": rule["message"]}],
+                    "pre_packaged_rules": [],
+                }
+            }
+        ],
+        "triggers": [],
     }
-    (STATE / "internal_users.yml").write_text(json.dumps(users))  # JSON is YAML
-    certs = "/usr/share/wazuh-indexer/config/certs"
-    config: dict[str, Any] = {
-        "network.host": "0.0.0.0",  # noqa: S104  # nosec B104 - inside the closed network of the lab
-        "node.name": "lab",
-        "cluster.name": "ptp-lab",
-        "path.data": "/var/lib/wazuh-indexer",
-        "path.logs": "/var/log/wazuh-indexer",
-        "discovery.type": "single-node",
-        "compatibility.override_main_response_version": True,
-        "plugins.security.allow_default_init_securityindex": True,
-        "plugins.security.nodes_dn": ["CN=node,O=ptp-lab"],
-        "plugins.security.ssl.http.enabled": True,
-    }
-    for layer in ("http", "transport"):
-        config |= {
-            f"plugins.security.ssl.{layer}.pemcert_filepath": f"{certs}/node.pem",
-            f"plugins.security.ssl.{layer}.pemkey_filepath": f"{certs}/node.key",
-            f"plugins.security.ssl.{layer}.pemtrustedcas_filepath": f"{certs}/root-ca.pem",
-        }
-    (STATE / "opensearch.yml").write_text(json.dumps(config, indent=2))
-    compose("--profile", "indexer", "up", "-d", "indexer")
-    platform = Platform().sign_in()
-    wait("the Wazuh indexer", lambda: platform.call("GET", "/wazuh/status").get("reachable"), 300)
-    # The image ships alerts only. Without archives a missing event looks like a missing alert.
-    change = "sed -i '/archives:/{n;s/false/true/}' /etc/filebeat/filebeat.yml"
-    compose("exec", "-T", "manager", "sh", "-c", change)
-    before = len(logs("archives"))
-    compose("restart", "manager")
-    # "Active" is out of date after a restart. The agent keeps its records and sends them when it is back.
-    wait("records of the lab host", lambda: len(logs("archives")) > before, 300)
-    print("the indexer is ready")
+    made = curl("indexer", "POST", f"{INDEXER}/_plugins/_security_analytics/detectors", admin, detector)
+    if "_id" not in made:
+        sys.exit(f"The lab's detector was refused: {made}")
 
 
 def register(platform: Platform) -> None:
@@ -234,10 +363,6 @@ def register(platform: Platform) -> None:
         platform.call("POST", "/simulations", source=(LAB / "simulations" / f"{name}.yml").read_text())
 
 
-def logs(name: str) -> str:
-    return compose("exec", "-T", "manager", "cat", f"/var/ossec/logs/{name}/{name}.json", capture=True)
-
-
 def run(settle: int, approval: str) -> bool:
     if not approval:
         sys.exit("An independent administrator must issue a permit first; supply --approval ID")
@@ -248,7 +373,9 @@ def run(settle: int, approval: str) -> bool:
     permit = next((p for p in permits if p["id"] == approval and p["issued_by"] != "lab"), None)
     if not permit:
         sys.exit("Independent approval not found")
-    wazuh = platform.call("GET", "/wazuh/status").get("reachable")
+    status = platform.call("GET", "/wazuh/status")
+    if not status.get("reachable"):
+        sys.exit(f"The platform cannot reach the Wazuh indexer: {status.get('detail')}")
     ids: dict[str, str] = {}
     for name in CASES:
         body = {"simulation_id": name, "agent_id": agent["id"], "mode": "execute", "authorization_id": permit["id"]}
@@ -256,15 +383,9 @@ def run(settle: int, approval: str) -> bool:
         wait(name, lambda run_id=started: platform.call("GET", f"/runs/{run_id}")["ended_at"], 120)
     print(f"giving the sensor and Wazuh {settle} s ...", flush=True)
     time.sleep(settle)
-    if wazuh:
-        for run_id in ids.values():
-            platform.job(platform.call("POST", f"/runs/{run_id}/wazuh")["job"])
-    else:
-        for name in ("archives", "alerts"):
-            batch = platform.call("POST", "/telemetry/upload", content=logs(name), parser="wazuh", label=f"lab {name}")
-            print(f"{name}.json: {batch['records']} records, {batch['events']} events, {batch['alerts']} alerts")
-            platform.job(batch["job"])
-    out = {"at": now.isoformat(), "source": "Wazuh indexer" if wazuh else "files of the manager", "runs": {}}
+    for run_id in ids.values():
+        platform.job(platform.call("POST", f"/runs/{run_id}/wazuh")["job"])
+    out = {"at": now.isoformat(), "source": f"Wazuh indexer {status.get('version')}", "runs": {}}
     good = True
     for name, expected in CASES.items():
         row = platform.call("GET", f"/runs/{ids[name]}")
@@ -283,24 +404,20 @@ def run(settle: int, approval: str) -> bool:
 
 
 def down() -> None:
-    compose("--profile", "host", "--profile", "indexer", "down", "-v", "--remove-orphans")
+    compose("--profile", "host", "down", "-v", "--remove-orphans")
+    subprocess.run(["docker", "volume", "rm", "-f", FILES], check=True, capture_output=True)  # noqa: S603 S607
     shutil.rmtree(STATE)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("action", choices=["up", "run", "indexer", "down"])
+    parser.add_argument("action", choices=["up", "run", "down"])
     parser.add_argument("--port", type=int, default=8111)
-    parser.add_argument("--indexer", action="store_true")
     parser.add_argument("--approval", default="", help="permit issued by a different administrator")
     parser.add_argument("--settle", type=int, default=20, help="seconds between the last test and the evaluation")
     args = parser.parse_args()
     if args.action == "up":
-        up(args.port, args.indexer)
-        if args.indexer:
-            indexer()
-    elif args.action == "indexer":
-        indexer()
+        up(args.port)
     elif args.action == "run":
         sys.exit(0 if run(args.settle, args.approval) else 1)
     else:

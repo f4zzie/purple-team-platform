@@ -1,7 +1,8 @@
 # Limitations
 
 ## Not tested live
-- **Wazuh**: the lookup was tested with a real Wazuh 4.14.12 in a small lab with one Linux host ([LAB.md](LAB.md)), not with an existing installation, other versions, or a daily volume. The list of agents from the manager was tested against an imitation only.
+- **Wazuh**: the lookup was tested with a real Wazuh 4.14.12 in a small lab with one Linux host, and with a real Wazuh 5.0 that received the same lab's audit records from a 4.14.12 agent ([LAB.md](LAB.md)); not with an existing installation, other versions, or a daily volume. The list of agents from the manager was tested against an imitation and against the 5.0 manager's API.
+- **Wazuh 5 sources other than auditd** are read with the Wazuh Common Schema's own field names, which follow ECS. Windows records from Wazuh 5 have not been tried.
 - **Windows**: no Windows host was available. The Windows agent compiles; its process isolation was not run. Windows and Sysmon parsing was tested with the events that SigmaHQ publishes.
 - **Agent execution**: only with harmless programs (`echo`, `false`, `id`, `uname`, `ps`, `lsblk`) on Linux. The other definitions were checked, not run.
 - **macOS**, reverse proxies and browsers other than Chromium were not tested.

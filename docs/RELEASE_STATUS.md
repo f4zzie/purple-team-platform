@@ -6,7 +6,7 @@
 |---|---|
 | Verdicts, correlation, coverage | Tested, with weak evidence kept apart. Judged correctly in the five cases of the sensor lab |
 | Linux agent, auditd, AppArmor | Worked with real parts in one virtual machine ([LAB](LAB.md)) |
-| Wazuh lookup | Worked with a real Wazuh 4.14.12 and one host. Not tried with an existing installation |
+| Wazuh lookup | Worked with a real Wazuh 4.14.12 and one host, and with a real Wazuh 5.0 fed the lab's audit records. Not tried with an existing installation |
 | Windows agent | Compiles. **Never run** |
 | Sysmon | A parser, tested with events published by SigmaHQ. No live host |
 | Atomic Red Team | Imported as descriptions. **The platform cannot run them** |

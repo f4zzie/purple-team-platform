@@ -10,8 +10,8 @@ flowchart LR
       X --> D[auditd, AppArmor]
       D --> W1[Wazuh agent]
     end
-    W1 --> M[Wazuh manager and rules]
-    M --> I[Wazuh indexer]
+    W1 --> M[Wazuh manager: decoding]
+    M --> I[Wazuh indexer: events, rules, findings]
     I -->|lookup| P
 ```
 
@@ -25,15 +25,30 @@ Do not share either account or automate the approver.
 
 ## Run it
 
-Needs Docker, KVM (`/dev/kvm`), about 3.2 GB of memory or swap and 10 GB of disk space. The first start downloads about 3 GB.
+Needs Docker 26 or later with Compose 2.23 or later, about 5 GB of memory or swap and 12 GB of disk space. The first start
+downloads about 4 GB. KVM (`/dev/kvm`) is used when it is there; without it the virtual machine is emulated, which works but
+makes `up` take about six times as long.
 
 ```sh
-uv run python lab/run.py up --indexer
+uv run python lab/run.py up
 uv run python lab/run.py run --approval "$APPROVAL_ID"
 uv run python lab/run.py down
 ```
 
-Without `--indexer` the lab needs 2 GB, and `run` uploads the files of the manager instead of using the Wazuh lookup.
+## Wazuh 5
+
+The lab runs Wazuh 5.0. Its manager only decodes; the indexer keeps every event (`wazuh-events-v5-*`), and its detectors
+match them against Sigma rules and write a finding for each match (`wazuh-findings-v5-*`). The platform reads both, and
+still reads `wazuh-alerts-*` and `wazuh-archives-*` of a Wazuh 4.x. What `up` does for 5.0:
+
+- Certificates and the indexer's configuration go into the volume `ptp-lab-wazuh-files`, owned by root: Wazuh 5 refuses
+  files that belong to anyone else.
+- The indexer runs as a single node, so it needs no bootstrap checks and no raised limits on the host.
+- The lab's one rule of its own (`lab/manager/rule.json`) is created in its own integration, promoted from draft to test
+  to custom and given a detector that runs every minute. Everything else is Wazuh's standard content, which ships with
+  the indexer, so the lab still needs no way out.
+- The agent in the virtual machine stays at 4.14.12 and talks to the manager over the 4.x channel on port 1514, which
+  Wazuh 5 keeps for 4.14 agents. Enrolment needs no password: only the lab's network reaches the manager.
 
 ## What it does to your computer
 
@@ -52,7 +67,9 @@ Without `--indexer` the lab needs 2 GB, and `run` uploads the files of the manag
 | `lab-failed` | `false` ends with an error; all traces are there | `EXECUTION_FAILED` | `NOT_DETECTED` |
 
 `run` compares the platform's answers with this table and fails on a difference. It prints and saves whatever the platform says; it does not
-change events. The rule for `id` was written for this lab (`lab/manager/local_rules.xml`); all other rules are Wazuh's own.
+change events. The rule for `id` was written for this lab (`lab/manager/rule.json`); all other rules are Wazuh's own.
+Under Wazuh 5 a finding can take up to two minutes after the event: the detector runs every minute, and `--settle` waits
+20 seconds by default, so give it `--settle 120`.
 
 ## What the first runs found
 
@@ -70,6 +87,15 @@ lookup corrected the eight affected results.
 
 The table above was changed once: it first expected the conclusion `EXECUTION_FAILED` for `lab-failed`. By the rules in
 [ARCHITECTURE.md](ARCHITECTURE.md), which are older than the lab, a failed program that left all its traces is judged like any other.
+
+## What was checked with Wazuh 5
+
+On 25 December 2026, without KVM and without access to the download of the virtual machine's image: `up`'s own code
+started the 5.0 manager and indexer, set up the rule and its detector, and saw an agent connect. A 4.14.12 agent in a
+container stood in for the virtual machine and read audit lines of the five tests from a file. The indexer held one event
+per program start and one for AppArmor's refusal, and one finding, for `id` (T1033); the platform's lookup and parser
+read them as the five tests need (`tests/fixtures/wazuh5`). Not checked there: the virtual machine itself and a whole
+`run`. Run the lab once on a computer that can download the image before you rely on it.
 
 ## What it does not show
 
