@@ -1,5 +1,6 @@
-# An isolated lab: the platform, a real Wazuh manager and indexer, and a small virtual machine with a kernel, an auditd
-# and a Wazuh agent of its own. Start it with lab/run.py; docs/LAB.md explains it. Only for testing, not for operation.
+# An isolated lab: the platform, a real Wazuh 5.0 manager and indexer, and a small virtual machine with a kernel, an
+# auditd and a Wazuh agent of its own. Start it with lab/run.py; docs/LAB.md explains it. Only for testing, not for
+# operation.
 name: ptp-lab
 
 services:
@@ -14,6 +15,9 @@ services:
       PTP_WAZUH_INDEXER_URL: https://indexer.ptp-lab.test:9200
       PTP_WAZUH_INDEXER_USER: admin
       PTP_WAZUH_INDEXER_PASSWORD: ${PTP_LAB_INDEXER_PASSWORD:?}
+      PTP_WAZUH_MANAGER_URL: https://manager.ptp-lab.test:55000
+      PTP_WAZUH_MANAGER_USER: wazuh
+      PTP_WAZUH_MANAGER_PASSWORD: ${PTP_LAB_API_PASSWORD:?}
       PTP_WAZUH_CA_FILE: /certs/ca.pem
     volumes: ["server:/app/data", "./state/certs/ca.pem:/certs/ca.pem:ro"]
     ports: ["127.0.0.1:${PTP_LAB_PORT:-8111}:8101"]
@@ -27,50 +31,62 @@ services:
     mem_limit: 512m
     pids_limit: 200
 
-  manager:
-    container_name: ptp-lab-manager
-    image: wazuh/wazuh-manager:4.14.12@sha256:f7886406c49da4aa4fe3636f3e9e2d564c8b97c45e72c28d6c73f011114a2290
-    environment:
-      INDEXER_URL: https://indexer.ptp-lab.test:9200
-      INDEXER_USERNAME: admin
-      INDEXER_PASSWORD: ${PTP_LAB_INDEXER_PASSWORD:?}
-      FILEBEAT_SSL_VERIFICATION_MODE: full
-      SSL_CERTIFICATE_AUTHORITIES: /etc/ssl/root-ca.pem
-      SSL_CERTIFICATE: /etc/ssl/filebeat.pem
-      SSL_KEY: /etc/ssl/filebeat.key
-    volumes:
-      - ./manager/ossec.conf:/wazuh-config-mount/etc/ossec.conf:ro
-      - ./manager/local_rules.xml:/wazuh-config-mount/etc/rules/local_rules.xml:ro
-      - ./state/certs/ca.pem:/etc/ssl/root-ca.pem:ro
-      - ./state/certs/node.pem:/etc/ssl/filebeat.pem:ro
-      - ./state/certs/node.key:/etc/ssl/filebeat.key:ro
-    networks:
-      lab: { aliases: [manager.ptp-lab.test] }
-    mem_limit: 1200m
-    pids_limit: 500
-
+  # Wazuh 5 reads its certificates and the indexer's opensearch.yml only when they belong to root, so lab/run.py
+  # copies them into this volume as root (group 101, mode 0640) and each container mounts the files it needs.
   indexer:
     container_name: ptp-lab-indexer
-    image: wazuh/wazuh-indexer:4.14.12@sha256:0f2510adb97bd9fb7032138728c4cb71bc296824f6f399a7fd3412ff37b5dfcf
-    profiles: [indexer]
-    environment: { OPENSEARCH_JAVA_OPTS: "-Xms384m -Xmx384m" }
+    image: wazuh/wazuh-indexer:5.0.0@sha256:1be5e14fe24ad87935f8f7fd1b8a801ccb3829dac61ad7d2299ca508fd34d61e
+    environment:
+      OPENSEARCH_JAVA_OPTS: "-Xms1g -Xmx1g" # the 5.0 content (rules, decoders, enrichments) needs more than 512 MB
+      WAZUH_INDEXER_ADMIN_PASSWORD: ${PTP_LAB_INDEXER_PASSWORD:?}
+      WAZUH_INDEXER_KIBANASERVER_PASSWORD: ${PTP_LAB_KIBANASERVER_PASSWORD:?} # no dashboard in the lab; required
+      WAZUH_INDEXER_MANAGER_PASSWORD: ${PTP_LAB_MANAGER_PASSWORD:?}
     volumes:
-      - ./state/certs/ca.pem:/usr/share/wazuh-indexer/config/certs/root-ca.pem:ro
-      - ./state/certs/node.pem:/usr/share/wazuh-indexer/config/certs/node.pem:ro
-      - ./state/certs/node.key:/usr/share/wazuh-indexer/config/certs/node.key:ro
-      - ./state/opensearch.yml:/usr/share/wazuh-indexer/config/opensearch.yml:ro
-      - ./state/internal_users.yml:/usr/share/wazuh-indexer/config/opensearch-security/internal_users.yml:ro
+      - { type: volume, source: wazuh-files, target: /usr/share/wazuh-indexer/config/opensearch.yml, volume: { subpath: opensearch.yml } }
+      - { type: volume, source: wazuh-files, target: /usr/share/wazuh-indexer/config/certs/root-ca.pem, read_only: true, volume: { subpath: ca.pem } }
+      - { type: volume, source: wazuh-files, target: /usr/share/wazuh-indexer/config/certs/indexer.pem, read_only: true, volume: { subpath: indexer.pem } }
+      - { type: volume, source: wazuh-files, target: /usr/share/wazuh-indexer/config/certs/indexer-key.pem, read_only: true, volume: { subpath: indexer-key.pem } }
+      - "indexer:/var/lib/wazuh-indexer"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fks https://localhost:9200/_plugins/_security/health | grep -q '\"status\":\"UP\"'"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 60s
     networks:
       lab: { aliases: [indexer.ptp-lab.test] }
-    mem_limit: 1100m
-    pids_limit: 500
+    mem_limit: 2500m
+    pids_limit: 1000
+
+  manager:
+    container_name: ptp-lab-manager
+    image: wazuh/wazuh-manager:5.0.0@sha256:ae653083a01e0cd7c442e21e903e1f55184a331ef9269ecbbafee8866ad4c171
+    depends_on: { indexer: { condition: service_healthy } }
+    environment:
+      WAZUH_NODE_NAME: manager
+      WAZUH_CLUSTER_NODES: manager.ptp-lab.test
+      WAZUH_CLUSTER_BIND_ADDR: manager.ptp-lab.test
+      WAZUH_INDEXER_MANAGER_PASSWORD: ${PTP_LAB_MANAGER_PASSWORD:?}
+      WAZUH_MANAGER_API_PASSWORD: ${PTP_LAB_API_PASSWORD:?}
+      WAZUH_MANAGER_WUI_PASSWORD: ${PTP_LAB_WUI_PASSWORD:?} # no dashboard in the lab; required
+    volumes:
+      - ./manager/wazuh-manager.conf:/wazuh-config-mount/etc/wazuh-manager.conf:ro
+      - { type: volume, source: wazuh-files, target: /etc/wazuh-manager/certs/root-ca.pem, read_only: true, volume: { subpath: ca.pem } }
+      - { type: volume, source: wazuh-files, target: /etc/wazuh-manager/certs/indexer-ca.pem, read_only: true, volume: { subpath: ca.pem } }
+      - { type: volume, source: wazuh-files, target: /etc/wazuh-manager/ca/root-ca.pem, read_only: true, volume: { subpath: ca.pem } }
+      - { type: volume, source: wazuh-files, target: /etc/wazuh-manager/certs/remoted.pem, read_only: true, volume: { subpath: remoted.pem } }
+      - { type: volume, source: wazuh-files, target: /etc/wazuh-manager/certs/remoted-key.pem, read_only: true, volume: { subpath: remoted-key.pem } }
+      - { type: volume, source: wazuh-files, target: /etc/wazuh-manager/certs/apid.pem, read_only: true, volume: { subpath: apid.pem } }
+      - { type: volume, source: wazuh-files, target: /etc/wazuh-manager/certs/apid-key.pem, read_only: true, volume: { subpath: apid-key.pem } }
+    networks:
+      lab: { aliases: [manager.ptp-lab.test] }
+    mem_limit: 1g
+    pids_limit: 1000
 
   host:
     container_name: ptp-lab-host
     build: { context: .., dockerfile: lab/host/Dockerfile }
     profiles: [host]
-    devices: [/dev/kvm]
-    group_add: ["${PTP_LAB_KVM_GID:-0}"]
     volumes: ["./state/agent:/lab/agent:ro", "host:/var/lib/vm"]
     networks: [lab]
     cap_drop: [ALL]
@@ -85,3 +101,5 @@ networks:
 volumes:
   server:
   host:
+  indexer:
+  wazuh-files: { name: ptp-lab-wazuh-files, external: true } # made by lab/run.py

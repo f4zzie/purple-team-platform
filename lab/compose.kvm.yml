@@ -1,0 +1,5 @@
+# Added by lab/run.py when the computer has KVM. Without it the virtual machine is emulated, which works but is slower.
+services:
+  host:
+    devices: [/dev/kvm]
+    group_add: ["${PTP_LAB_KVM_GID:-0}"]

@@ -121,6 +121,7 @@ class Indexer(BaseHTTPRequestHandler):
     """Answers like an OpenSearch node and the Wazuh API. The documents are authored."""
 
     documents: list[dict[str, Any]] = []
+    findings: list[dict[str, Any]] = []
     requests: list[tuple[str, str, Any, str | None]] = []
 
     def _answer(self, body: Any, status: int = 200) -> None:
@@ -151,7 +152,7 @@ class Indexer(BaseHTTPRequestHandler):
         if self.path.startswith("/security/user/authenticate"):
             self._answer(b"jwt-value\n")
             return
-        found = self.documents if "alerts" in self.path else []
+        found = self.documents if "alerts" in self.path else self.findings if "findings" in self.path else []
         start = body.get("search_after", [0])[0]
         chunk = found[start : start + body["size"]]
         self._answer({"hits": {"hits": [{"_source": d, "sort": [start + i + 1]} for i, d in enumerate(chunk)]}})
@@ -187,7 +188,7 @@ def certificate(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.fixture
 def server(certificate: Path) -> Iterator[str]:
-    Indexer.documents, Indexer.requests = [], []
+    Indexer.documents, Indexer.findings, Indexer.requests = [], [], []
     http = HTTPServer(("127.0.0.1", 0), Indexer)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(certificate)
@@ -219,6 +220,26 @@ def test_wazuh_search_pages_through_everything(server: str, certificate: Path) -
     window, host = query["query"]["bool"]["filter"]
     assert window["range"]["timestamp"] == {"gte": START.isoformat(), "lte": END.isoformat()}
     assert {"term": {"agent.name": "WIN-LAB-07"}} in host["bool"]["should"]
+
+
+def test_wazuh_5_findings_follow_the_4x_alerts(server: str, certificate: Path) -> None:
+    Indexer.documents = [{"id": "legacy"}]
+    Indexer.findings = [{"wazuh": {"rule": {"id": "r"}}}]
+    with client(server, certificate) as c:
+        found = c.alerts("ptp-lab-host", START, END)
+    assert found == [{"id": "legacy"}, {"wazuh": {"rule": {"id": "r"}}}]
+    method, path, query, _ = Indexer.requests[-1]
+    assert (method, path) == ("POST", "/wazuh-findings-v5-*/_search?ignore_unavailable=true")
+    window, host = query["query"]["bool"]["filter"]
+    assert window["range"]["@timestamp"] == {"gte": START.isoformat(), "lte": END.isoformat()}
+    assert {"term": {"wazuh.agent.name": "ptp-lab-host"}} in host["bool"]["should"]
+
+
+def test_one_limit_covers_both_generations(server: str, certificate: Path) -> None:
+    Indexer.documents = [{"id": str(i)} for i in range(5)]
+    Indexer.findings = [{"id": f"f{i}"} for i in range(wazuh.PAGE)]
+    with client(server, certificate) as c, pytest.raises(OutboundError, match="shorten the run"):
+        c.alerts("ptp-lab-host", START, END, limit=wazuh.PAGE)
 
 
 def test_a_cut_off_search_is_an_error_and_not_a_false_gap(server: str, certificate: Path) -> None:

@@ -1,4 +1,9 @@
-"""Wazuh: alerts and archived events from the indexer, agent status from the manager API."""
+"""Wazuh: alerts and archived events from the indexer, agent status from the manager API.
+
+Both generations are read. Wazuh 4.x writes `wazuh-alerts-*` and, with archives on, `wazuh-archives-*`. Wazuh 5.x
+writes every decoded event to `wazuh-events-v5-*` and every rule match, a finding, to `wazuh-findings-v5-*`, in the
+Wazuh Common Schema. An index that does not exist is skipped, so one configuration serves either version.
+"""
 
 from __future__ import annotations
 
@@ -25,6 +30,8 @@ class WazuhSettings:
     manager_password: str | None = None
     alerts_index: str = "wazuh-alerts-*"
     archives_index: str = "wazuh-archives-*"
+    findings_index: str = "wazuh-findings-v5-*"
+    events_index: str = "wazuh-events-v5-*"
     ca_file: str | None = None
 
     def __repr__(self) -> str:
@@ -54,36 +61,19 @@ class WazuhClient:
         }
 
     def alerts(self, host: str, start: datetime, end: datetime, limit: int = 20_000) -> list[dict[str, Any]]:
-        return self._search(self._s.alerts_index, host, start, end, limit)
+        """Wazuh 4.x alerts and Wazuh 5.x findings."""
+        found = self._search(self._s.alerts_index, _legacy(host, start, end), limit)
+        return found + self._search(self._s.findings_index, _common_schema(host, start, end), limit - len(found))
 
     def archives(self, host: str, start: datetime, end: datetime, limit: int = 20_000) -> list[dict[str, Any]]:
-        """All events, if the manager writes archives (`logall_json`) and ships them to the indexer."""
-        return self._search(self._s.archives_index, host, start, end, limit)
+        """All events: 4.x only if the manager writes archives (`logall_json`) and ships them, 5.x always."""
+        found = self._search(self._s.archives_index, _legacy(host, start, end), limit)
+        return found + self._search(self._s.events_index, _common_schema(host, start, end), limit - len(found))
 
-    def _search(self, index: str, host: str, start: datetime, end: datetime, limit: int) -> list[dict[str, Any]]:
-        query: dict[str, Any] = {
-            "size": PAGE,
-            "query": {
-                "bool": {
-                    "filter": [
-                        {"range": {"timestamp": {"gte": start.isoformat(), "lte": end.isoformat()}}},
-                        {
-                            "bool": {
-                                "minimum_should_match": 1,
-                                "should": [
-                                    {"term": {"agent.name": host}},
-                                    {"term": {"data.win.system.computer": host}},
-                                ],
-                            }
-                        },
-                    ]
-                }
-            },
-            "sort": [{"timestamp": "asc"}, {"id": "asc"}],
-        }
+    def _search(self, index: str, query: dict[str, Any], limit: int) -> list[dict[str, Any]]:
         found: list[dict[str, Any]] = []
         while len(found) < limit:
-            body = self._indexer("POST", f"/{quote(index, safe='*-')}/_search?ignore_unavailable=true", query)
+            body = self._indexer("POST", f"/{quote(index, safe='*-,')}/_search?ignore_unavailable=true", query)
             hits = body.get("hits", {}).get("hits") if isinstance(body.get("hits"), dict) else None
             if not isinstance(hits, list):
                 raise OutboundError("The indexer's answer has no hits")
@@ -113,6 +103,56 @@ class WazuhClient:
     def _indexer(self, method: str, path: str, body: Any = None) -> dict[str, Any]:
         login = (self._s.indexer_user, self._s.indexer_password)
         return _object(self._http.request(method, self._s.indexer_url.rstrip("/") + path, json=body, auth=login))
+
+
+def _legacy(host: str, start: datetime, end: datetime) -> dict[str, Any]:
+    """Wazuh 4.x documents: `timestamp`, `agent.name`, and the computer name of Windows records."""
+    return {
+        "size": PAGE,
+        "query": {
+            "bool": {
+                "filter": [
+                    {"range": {"timestamp": {"gte": start.isoformat(), "lte": end.isoformat()}}},
+                    {
+                        "bool": {
+                            "minimum_should_match": 1,
+                            "should": [
+                                {"term": {"agent.name": host}},
+                                {"term": {"data.win.system.computer": host}},
+                            ],
+                        }
+                    },
+                ]
+            }
+        },
+        "sort": [{"timestamp": "asc"}, {"id": "asc"}],
+    }
+
+
+def _common_schema(host: str, start: datetime, end: datetime) -> dict[str, Any]:
+    """Wazuh 5.x documents: `@timestamp` and `wazuh.agent.name`. A finding repeats the event's `wazuh.event.id`, so
+    the rule sorts the findings of one event."""
+    return {
+        "size": PAGE,
+        "query": {
+            "bool": {
+                "filter": [
+                    {"range": {"@timestamp": {"gte": start.isoformat(), "lte": end.isoformat()}}},
+                    {
+                        "bool": {
+                            "minimum_should_match": 1,
+                            "should": [{"term": {"wazuh.agent.name": host}}, {"term": {"host.name": host}}],
+                        }
+                    },
+                ]
+            }
+        },
+        "sort": [
+            {"@timestamp": "asc"},
+            {"wazuh.event.id": "asc"},
+            {"wazuh.rule.id": {"order": "asc", "unmapped_type": "keyword"}},
+        ],
+    }
 
 
 def _object(raw: bytes) -> dict[str, Any]:

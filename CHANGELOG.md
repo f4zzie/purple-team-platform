@@ -25,6 +25,8 @@ The version number was lowered on purpose: "1.0.0" promised a maturity that the 
 - CI: independent jobs, dependency, secret and image scans, traces of failed browser tests, Dependabot.
 
 ### Changed
+- The lab runs Wazuh 5.0 (manager and indexer). Its rule is a Sigma rule in the indexer, run by a detector; the indexer is always part of the lab, and `lab/run.py indexer` and `--indexer` are gone. Without KVM the virtual machine is emulated instead of refused. See [docs/LAB.md](docs/LAB.md#wazuh-5).
+- The Wazuh lookup and the Wazuh parser read Wazuh 5.x events and findings (Wazuh Common Schema) as well as Wazuh 4.x alerts and archives.
 - Judging a run needs time proportional to its events, not to their square: 20,000 events in 1.1 s instead of 109 s.
 - Container images are pinned to digests, Actions to commits. Both containers run without root, on a read-only file system, with limits.
 

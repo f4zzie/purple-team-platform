@@ -10,7 +10,8 @@ Run on 2026-12-24 on Linux x86-64 with Python 3.12, Node 24, Go and PostgreSQL 1
 | `cd integrations/agent && go vet ./... && go test -race -cover ./...` | ok, coverage 76.0 % |
 | `npm test` in `frontend/` | 24 passed |
 | `npm run build && npm run e2e` in `frontend/` | 16 passed, 3.2 min, Chromium headless |
-| `lab/run.py up --indexer`, `run` on a lab built from nothing | 5 of 5 as documented ([LAB.md](LAB.md)) |
+| `lab/run.py up --indexer`, `run` on a lab built from nothing, Wazuh 4.14.12 | 5 of 5 as documented ([LAB.md](LAB.md)) |
+| Wazuh 5.0 part of `lab/run.py up`, with a stand-in agent for the virtual machine | events and the `id` finding read as the five tests need ([LAB.md](LAB.md#what-was-checked-with-wazuh-5)); no whole `run` |
 | `ruff check`, `ruff format --check`, `mypy`, `tsc --noEmit` | No findings |
 | `make audit` | bandit: nothing of medium or high severity; pip-audit, npm audit, govulncheck: nothing known; gitleaks: no secrets in the history |
 
